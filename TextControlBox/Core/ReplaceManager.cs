@@ -73,7 +73,7 @@ internal class ReplaceManager
                     if (textManager.totalLines[i].Contains(searchParameter))
                     {
                         isFound = true;
-                        textManager.SetLineText(i, Regex.Replace(textManager.totalLines[i], searchParameter.SearchExpression, replacement));
+                        textManager.SetLineText(i, searchParameter.Regex.Replace(textManager.totalLines[i], replacement));
                     }
                 }
                 //the cursor line can be shorter now
@@ -89,7 +89,7 @@ internal class ReplaceManager
                 if (line.Contains(searchParameter))
                 {
                     isFound = true;
-                    newLines.AddRange(Regex.Replace(line, searchParameter.SearchExpression, replacement).Split(textManager.NewLineCharacter));
+                    newLines.AddRange(searchParameter.Regex.Replace(line, replacement).Split(textManager.NewLineCharacter));
                 }
                 else
                     newLines.Add(line);
@@ -104,10 +104,11 @@ internal class ReplaceManager
             //the redo count gets clamped to the actual number of lines after the action
         }, 0, textManager.LinesCount, multilineReplacement ? int.MaxValue : textManager.LinesCount);
 
-        eventsManager.CallTextChanged();
-
         if (isFound)
+        {
             longestLineManager.needsRecalculation = true;
+            eventsManager.CallTextChanged();
+        }
 
         canvasUpdateManager.UpdateText();
         return isFound ? SearchResult.Found : SearchResult.NotFound;

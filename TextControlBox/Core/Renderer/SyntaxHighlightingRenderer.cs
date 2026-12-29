@@ -183,6 +183,8 @@ internal class SyntaxHighlightingRenderer
                 //Apply the filter as an array
                 Filter = jsonHighlight.Filter?.Split("|", StringSplitOptions.RemoveEmptyEntries) ?? [],
             };
+            //an invalid pattern has to fail here and not when the language gets used
+            highlightLanguage.CompileAllRegex();
             return new JsonLoadResult(true, highlightLanguage);
         }
         catch (JsonException)

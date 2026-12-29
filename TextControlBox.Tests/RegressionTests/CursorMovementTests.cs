@@ -75,7 +75,7 @@ namespace TextControlBox.Tests.RegressionTests
             var renderTextData = core.textManager.GetLinesForRendering(startLine, linesToRender);
             var drawnLayout = core.textLayoutManager.CreateTextResource(core.canvasText, null, core.textRenderer.TextFormat, renderTextData.Text, new Windows.Foundation.Size(500, 500));
 
-            var matches = System.Text.RegularExpressions.Regex.Matches(renderTextData.Text, core.searchManager.searchParameter.SearchExpression);
+            var matches = core.searchManager.searchParameter.Regex.Matches(renderTextData.Text);
             var match = matches[0];
             var layoutRegion = drawnLayout.GetCharacterRegions(match.Index, match.Length);
 

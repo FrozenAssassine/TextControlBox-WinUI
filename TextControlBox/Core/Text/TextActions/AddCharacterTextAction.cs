@@ -43,9 +43,9 @@ internal class AddCharacterTextAction
             : 1;
     }
 
-    public void HandleSingleCharacterWithoutSelection(string text)
+    public void HandleSingleCharacterWithoutSelection(string text, bool autoPair = true)
     {
-        var res = AutoPairing.AutoPair(coreTextbox, text);
+        var res = autoPair ? AutoPairing.AutoPair(coreTextbox, text) : (text, length: text.Length);
         text = res.text;
 
         undoRedo.RecordTypingAction(() =>
@@ -77,9 +77,10 @@ internal class AddCharacterTextAction
         longestLineManager.Recalculate();
     }
 
-    public void HandleTextWithSelection(string text, int splittedTextLength)
+    public void HandleTextWithSelection(string text, int splittedTextLength, bool autoPair = true)
     {
-        text = AutoPairing.AutoPairSelection(coreTextbox, text);
+        if (autoPair)
+            text = AutoPairing.AutoPairSelection(coreTextbox, text);
         if (text == null)
             return;
 

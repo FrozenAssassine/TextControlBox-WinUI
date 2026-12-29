@@ -154,6 +154,9 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         linkHighlightManager.Init(textRenderer, this, eventsManager);
         linkRenderer.Init(textRenderer, linkHighlightManager);
 
+        //a document always has at least one line, the public API can be used before the control is loaded
+        textManager.AddLine();
+
         inputHandler.CompositionStarted += InputHandler_CompositionStarted;
         inputHandler.CompositionChanged += InputHandler_CompositionChanged;
 
@@ -228,6 +231,8 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         }
     }
 
+    private bool _positionSetByHost = false;
+
     public void InitialiseOnStart()
     {
         if (designHelper.RequestedTheme == ElementTheme.Default)
@@ -238,9 +243,12 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         if (textManager.LinesCount == 0)
             textManager.AddLine();
 
-        cursorManager.SetCursorPosition(0, 0);
-
-        selectionManager.ClearSelection();
+        //keep a position or selection that the host set before the control was loaded
+        if (!_positionSetByHost)
+        {
+            cursorManager.SetCursorPosition(0, 0);
+            selectionManager.ClearSelection();
+        }
 
         zoomManager.UpdateZoom();
         focusManager.SetFocus();
@@ -279,11 +287,9 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         if (e.Key == VirtualKey.Tab)
         {
             undoRedo.EndBatch();
-            if (IsReadOnly)
-            {
-                e.Handled = true;
+            //Not handled: a read only textbox has no use for tab, so it moves the focus. Ctrl + Tab belongs to the host.
+            if (IsReadOnly || Utils.IsKeyPressed(VirtualKey.Control))
                 return;
-            }
 
             HandleTabKey(Utils.IsKeyPressed(VirtualKey.Shift));
 
@@ -1297,6 +1303,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
 
     public void LoadText(string text, bool autodetectTabsSpaces = true)
     {
+        _positionSetByHost = false;
         textActionManager.Safe_LoadText(text, autodetectTabsSpaces);
     }
 
@@ -1307,6 +1314,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
 
     public void LoadLines(IEnumerable<string> lines, bool autodetectTabsSpaces = true, LineEnding lineEnding = LineEnding.CRLF)
     {
+        _positionSetByHost = false;
         textActionManager.Safe_LoadLines(lines, autodetectTabsSpaces, lineEnding);
     }
 
@@ -1338,6 +1346,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
             selectionManager.SetSelection(result.StartPosition, result.EndPosition);
             if (!result.EndPosition.IsNull)
                 CursorPosition.SetChangeValues(result.EndPosition);
+            _positionSetByHost = true;
         }
 
         canvasUpdateManager.UpdateSelection();
@@ -1348,6 +1357,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
     {
         selectionManager.SetSelection(startLine, startChar, endLine, endChar);
         CursorPosition.SetChangeValues(endLine, endChar);
+        _positionSetByHost = true;
 
         canvasUpdateManager.UpdateSelection();
         canvasUpdateManager.UpdateCursor();
@@ -1479,7 +1489,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
                 throw new ArgumentException(
                     "The text contains multiline characters, which are not allowed.");
 
-            textActionManager.AddCharacter(stringManager.CleanUpString(text1) + SelectedText + stringManager.CleanUpString(text2));
+            textActionManager.AddCharacter(stringManager.CleanUpString(text1) + SelectedText + stringManager.CleanUpString(text2), ignoreIsReadOnly: true, autoPair: false);
             return true;
         }
         return false;
@@ -1683,13 +1693,23 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
                 throw new IndexOutOfRangeException("Invalid character position provided for SetCursorPosition");
         }
 
-        cursorManager.currentCursorPosition.LineNumber = lineNumber;
-        cursorManager.currentCursorPosition.CharacterPosition = characterPos;
+        //typing at the new position must not replace text that was selected before
+        if (selectionManager.HasSelection)
+        {
+            selectionManager.ClearSelection();
+            canvasUpdateManager.UpdateSelection();
+        }
+        undoRedo.EndBatch();
+        cursorManager.SetCursorPosition(lineNumber, characterPos);
+        _positionSetByHost = true;
 
         if (scrollIntoView)
         {
             this.DispatcherQueue.TryEnqueue(() =>
             {
+                //the control can be disposed or the text replaced until this runs
+                if (_isUnloaded || lineNumber >= textManager.LinesCount)
+                    return;
                 scrollManager.ScrollLineIntoView(lineNumber);
                 scrollManager.ScrollIntoViewHorizontal(canvasText);
             });
@@ -1734,17 +1754,28 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
     }
     public bool IsGroupingActions => undoRedo.IsGroupingActions;
 
-    public bool EnableSyntaxHighlighting { get; set; } = true;
+    private bool _enableSyntaxHighlighting = true;
+    public bool EnableSyntaxHighlighting
+    {
+        get => _enableSyntaxHighlighting;
+        set
+        {
+            if (_enableSyntaxHighlighting == value)
+                return;
+            _enableSyntaxHighlighting = value;
+            textRenderer.NeedsUpdateTextLayout = true;
+            canvasUpdateManager.UpdateText();
+        }
+    }
 
     public SyntaxHighlightLanguage SyntaxHighlighting
     {
         get => textManager._SyntaxHighlighting;
         set
         {
+            //first, an invalid pattern throws and must not leave a broken language behind
+            value?.CompileAllRegex();
             textManager._SyntaxHighlighting = value;
-
-            if (textManager._SyntaxHighlighting != null)
-                textManager._SyntaxHighlighting.CompileAllRegex();
 
             textRenderer.NeedsUpdateTextLayout = true;
             canvasUpdateManager.UpdateText();
@@ -1872,6 +1903,9 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
             if (designHelper._Design.TextColor.Equals(value))
                 return;
 
+            //the design object of the host can be used by several textboxes, change only this one
+            if (designHelper.Design != null)
+                designHelper._Design = new TextControlBoxDesign(designHelper._Design);
             designHelper._Design.TextColor = value;
             designHelper.ColorResourcesCreated = false;
             textRenderer.NeedsUpdateTextLayout = true;

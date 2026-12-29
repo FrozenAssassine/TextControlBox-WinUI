@@ -184,21 +184,7 @@ namespace TextControlBoxNS.Core.Text
                     if (text == null || textManager._IsReadOnly || textManager.LinesCount == 0)
                         return;
 
-                    selectionManager.ClampToDocument();
-                    string cleaned = stringManager.CleanUpString(text);
-                    //only treat the clipboard as a line copy, if it still holds the line that was copied here
-                    bool isOwnLineCopy = _lineCopyText != null && string.Equals(cleaned, stringManager.CleanUpString(_lineCopyText), StringComparison.Ordinal);
-                    bool isLineCopy = !selectionManager.HasSelection &&
-                        (isOwnLineCopy || (cleaned.EndsWith(textManager.NewLineCharacter, StringComparison.Ordinal) && !cleaned.StartsWith(textManager.NewLineCharacter)));
-
-                    if (isLineCopy)
-                    {
-                        PasteLine(cleaned);
-                    }
-                    else
-                    {
-                        AddCharacter(cleaned);
-                    }
+                    PasteText(text, _lineCopyText);
                 }
             }
             catch (OutOfMemoryException)
@@ -215,6 +201,28 @@ namespace TextControlBoxNS.Core.Text
             {
                 //an exception after the await of an async void method would end the process
             }
+        }
+
+        /// <param name="lineCopyText">The line that was last copied without a selection, null when there is none.</param>
+        internal void PasteText(string text, string lineCopyText)
+        {
+            selectionManager.ClampToDocument();
+            string cleaned = stringManager.CleanUpString(text);
+
+            //only treat the clipboard as a line copy, if it still holds the line that was copied here
+            if (!selectionManager.HasSelection && lineCopyText != null &&
+                string.Equals(cleaned, stringManager.CleanUpString(lineCopyText), StringComparison.Ordinal))
+            {
+                PasteLine(cleaned);
+                return;
+            }
+
+            //A line selected by triple click or its line number is copied with its line break, but replacing it keeps the
+            //line break in the document. Without this every paste would add an empty line.
+            if (selectionManager.WholeLineWithBreakSelected() && cleaned.EndsWith(textManager.NewLineCharacter, StringComparison.Ordinal))
+                cleaned = cleaned.Substring(0, cleaned.Length - textManager.NewLineCharacter.Length);
+
+            AddCharacter(cleaned, autoPair: false);
         }
 
         private static bool TrySetClipboard(DataPackage dataPackage)
@@ -633,7 +641,7 @@ namespace TextControlBoxNS.Core.Text
             canvasUpdateManager.UpdateCursor();
         }
 
-        public void AddCharacter(string text, bool ignoreSelection = false, bool ignoreIsReadOnly = false)
+        public void AddCharacter(string text, bool ignoreSelection = false, bool ignoreIsReadOnly = false, bool autoPair = true)
         {
             if (text == null)
                 return;
@@ -656,7 +664,7 @@ namespace TextControlBoxNS.Core.Text
 
             if (!hasSelection && splittedTextLength == 1) //add single line text -> no selection
             {
-                addCharacterTextAction.HandleSingleCharacterWithoutSelection(text);
+                addCharacterTextAction.HandleSingleCharacterWithoutSelection(text, autoPair);
             }
             else if (!hasSelection && splittedTextLength > 1) //add multi line text -> no selection
             {
@@ -668,7 +676,7 @@ namespace TextControlBoxNS.Core.Text
             }
             else if (hasSelection) //add multiline text + selection
             {
-                addCharacterTextAction.HandleTextWithSelection(text, splittedTextLength);
+                addCharacterTextAction.HandleTextWithSelection(text, splittedTextLength, autoPair);
             }
 
             eventsManager.CallTextChanged();
@@ -809,7 +817,9 @@ namespace TextControlBoxNS.Core.Text
             undoRedo.RecordUndoAction(() =>
             {
                 textManager.InsertOrAdd(line, textManager.GetLineText(line));
-                cursorManager.LineNumber += 1;
+                //the text of the cursor only moves down, when the copy is inserted above it
+                if (cursorManager.LineNumber >= line)
+                    cursorManager.LineNumber += 1;
                 selectionManager.ClampToDocument();
             }, line, 1, 2);
 

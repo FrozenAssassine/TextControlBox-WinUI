@@ -19,7 +19,9 @@ namespace TextControlBoxNS.Core.Text
         private TabSpaceManager tabSpaceManager;
 
         public bool EnableCombineNextUndoItems = false;
-        private bool _isGroupingActions = false;
+        //groups can be nested, only the outermost one ends the undo step
+        private int _actionGroupDepth = 0;
+        private bool _isGroupingActions => _actionGroupDepth > 0;
 
         public bool UndoBatching { get; set; } = true;
         public TimeSpan BatchTimeout { get; set; } = TimeSpan.FromMilliseconds(1000);
@@ -32,6 +34,7 @@ namespace TextControlBoxNS.Core.Text
             set
             {
                 _UndoRedoEnabled = value;
+                _actionGroupDepth = 0;
 
                 //clear the items, since change on the text, while undo redo disabled
                 //break the text. They depend on eachother.
@@ -65,7 +68,7 @@ namespace TextControlBoxNS.Core.Text
             if (!UndoRedoEnabled)
                 return;
 
-            _isGroupingActions = true;
+            _actionGroupDepth++;
         }
 
         public void EndActionGroup()
@@ -74,7 +77,10 @@ namespace TextControlBoxNS.Core.Text
             if (!UndoRedoEnabled)
                 return;
 
-            _isGroupingActions = false;
+            if (_actionGroupDepth > 0)
+                _actionGroupDepth--;
+            if (_actionGroupDepth > 0)
+                return;
 
             if (UndoStack.Count > 0)
             {

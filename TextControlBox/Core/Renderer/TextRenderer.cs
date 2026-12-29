@@ -1837,7 +1837,7 @@ internal class TextRenderer
                     DrawnTextLayout,
                     RenderedText,
                     searchManager.MatchingSearchLines,
-                    searchManager.searchParameter.SearchExpression,
+                    searchManager.searchParameter.Regex,
                     drawTextOffsetX,
                     searchHighlightOffsetY,
                     designHelper._Design.SearchHighlightColor

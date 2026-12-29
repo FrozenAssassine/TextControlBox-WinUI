@@ -24,8 +24,8 @@ internal class TextManager
         set 
         {
             _LineEnding = value;
-            eventsManager.CallLineEndingChanged(value);
             NewLineCharacter = LineEndings.LineEndingToString(value);
+            eventsManager.CallLineEndingChanged(value);
         }
     }
 

@@ -44,7 +44,7 @@ internal class SearchManager
             int lineNumber = MatchingSearchLines[i];
             if (lineNumber < startLine || lineNumber >= textManager.totalLines.Count) continue;
             string line = textManager.totalLines[lineNumber];
-            MatchCollection matches = Regex.Matches(line, searchParameter.SearchExpression);
+            MatchCollection matches = searchParameter.Regex.Matches(line);
 
             foreach (Match match in matches)
             {
@@ -68,7 +68,7 @@ internal class SearchManager
         if (ordered.startLine != ordered.endLine || ordered.startLine < 0 || ordered.startLine >= textManager.LinesCount)
             return null;
 
-        foreach (Match match in Regex.Matches(textManager.totalLines[ordered.startLine], searchParameter.SearchExpression))
+        foreach (Match match in searchParameter.Regex.Matches(textManager.totalLines[ordered.startLine]))
         {
             if (match.Index == ordered.startChar && match.Index + match.Length == ordered.endChar)
                 return new TextSelection(0, 0, ordered.startLine, ordered.startChar, ordered.endLine, ordered.endChar);
@@ -96,7 +96,7 @@ internal class SearchManager
             int lineNumber = MatchingSearchLines[i];
             if (lineNumber > startLine || lineNumber >= textManager.totalLines.Count) continue;
             string line = textManager.totalLines[lineNumber];
-            MatchCollection matches = Regex.Matches(line, searchParameter.SearchExpression);
+            MatchCollection matches = searchParameter.Regex.Matches(line);
 
             for (int j = matches.Count - 1; j >= 0; j--)
             {

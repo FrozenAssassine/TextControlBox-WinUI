@@ -294,6 +294,16 @@ internal class SelectionManager
         int cursorChar = text.GetLastLine(textManager.NewLineCharacter).Length;
         cursorManager.SetCursorPosition(cursorLine, cursorChar);
     }
+    /// <summary>True for a single line that is selected including its line break (triple click, line number).</summary>
+    public bool WholeLineWithBreakSelected()
+    {
+        if (!HasSelection)
+            return false;
+        var selection = OrderTextSelectionSeparated();
+        return selection.startLine == selection.endLine && selection.startLine >= 0 && selection.startLine < textManager.LinesCount &&
+            selection.startChar == 0 && selection.endChar > textManager.GetLineLength(selection.startLine);
+    }
+
     public void Remove()
     {
         var selection = OrderTextSelectionSeparated();

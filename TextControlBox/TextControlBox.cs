@@ -780,7 +780,8 @@ public partial class TextControlBox : UserControl, IDisposable
     /// </remarks>
     public CursorPosition CursorPosition
     {
-        get => coreTextBox.CursorPosition;
+        //a copy, the internal object changes with every cursor movement
+        get => new CursorPosition(coreTextBox.CursorPosition);
         set => coreTextBox.CursorPosition = value;
     }
 
