@@ -13,6 +13,8 @@ internal class AutoIndentionManager
         this.tabSpaceHelper = tabSpaceHelper;
     }
 
+    public int IndentionWidth => Math.Max(1, tabSpaceHelper.NumberOfSpaces);
+
     public int CalculateDepth(int startIndex)
     {
         if (startIndex < 0 || startIndex >= textManager.LinesCount)

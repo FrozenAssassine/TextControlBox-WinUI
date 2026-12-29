@@ -427,6 +427,8 @@ internal class ScrollManager
     private DispatcherTimer _smoothScrollTimer;
     private double _targetVerticalOffset;
     private double _targetHorizontalOffset;
+    private double _lastVerticalOffset;
+    private double _lastHorizontalOffset;
     private bool _isSmoothScrollingVertical = false;
     private bool _isSmoothScrollingHorizontal = false;
 
@@ -444,7 +446,7 @@ internal class ScrollManager
         }
     }
 
-    private void OnSmoothScrollTimerTick(object sender, object args)
+    internal void OnSmoothScrollTimerTick(object sender, object args)
     {
         bool stillScrolling = false;
 
@@ -452,7 +454,12 @@ internal class ScrollManager
         {
             double currentV = OffsetSource.VerticalOffset;
             double diffV = _targetVerticalOffset - currentV;
-            if (Math.Abs(diffV) <= 1.0)
+            //something else scrolled in the meantime (a key, the API), do not pull the view back
+            if (Math.Abs(currentV - _lastVerticalOffset) > 0.01)
+            {
+                _isSmoothScrollingVertical = false;
+            }
+            else if (Math.Abs(diffV) <= 1.0)
             {
                 OffsetSource.VerticalOffset = _targetVerticalOffset;
                 _isSmoothScrollingVertical = false;
@@ -464,7 +471,12 @@ internal class ScrollManager
                     stepV = Math.Sign(diffV) * 1.0;
 
                 OffsetSource.VerticalOffset = currentV + stepV;
-                stillScrolling = true;
+                _lastVerticalOffset = OffsetSource.VerticalOffset;
+                //the end of the document can be reached before the target, when the text got shorter
+                if (_lastVerticalOffset == currentV)
+                    _isSmoothScrollingVertical = false;
+                else
+                    stillScrolling = true;
             }
         }
 
@@ -472,7 +484,11 @@ internal class ScrollManager
         {
             double currentH = OffsetSource.HorizontalOffset;
             double diffH = _targetHorizontalOffset - currentH;
-            if (Math.Abs(diffH) <= 1.0)
+            if (Math.Abs(currentH - _lastHorizontalOffset) > 0.01)
+            {
+                _isSmoothScrollingHorizontal = false;
+            }
+            else if (Math.Abs(diffH) <= 1.0)
             {
                 OffsetSource.HorizontalOffset = _targetHorizontalOffset;
                 _isSmoothScrollingHorizontal = false;
@@ -484,7 +500,11 @@ internal class ScrollManager
                     stepH = Math.Sign(diffH) * 1.0;
 
                 OffsetSource.HorizontalOffset = currentH + stepH;
-                stillScrolling = true;
+                _lastHorizontalOffset = OffsetSource.HorizontalOffset;
+                if (_lastHorizontalOffset == currentH)
+                    _isSmoothScrollingHorizontal = false;
+                else
+                    stillScrolling = true;
             }
         }
 
@@ -524,6 +544,7 @@ internal class ScrollManager
         if (!_isSmoothScrollingVertical)
         {
             _targetVerticalOffset = OffsetSource.VerticalOffset;
+            _lastVerticalOffset = _targetVerticalOffset;
             _isSmoothScrollingVertical = true;
         }
 
@@ -549,6 +570,7 @@ internal class ScrollManager
         if (!_isSmoothScrollingHorizontal)
         {
             _targetHorizontalOffset = OffsetSource.HorizontalOffset;
+            _lastHorizontalOffset = _targetHorizontalOffset;
             _isSmoothScrollingHorizontal = true;
         }
 

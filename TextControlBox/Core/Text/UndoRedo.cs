@@ -430,7 +430,7 @@ namespace TextControlBoxNS.Core.Text
 
             CursorPosition finalCursor = null;
             TextSelection finalSelection = null;
-            List<TabSpaceUndoData> tabSpaceData = null;
+            TabSpaceUndoData tabSpaceData = null;
 
             bool isFirstItem = true;
             while (UndoStack.Count > 0 && (isFirstItem || UndoStack.Peek().HandleNextItemToo))
@@ -490,16 +490,14 @@ namespace TextControlBoxNS.Core.Text
                     finalSelection = item.SelectionBefore;
 
                 if (item.AdditionalData is TabSpaceUndoData tsud)
-                    (tabSpaceData ??= new List<TabSpaceUndoData>()).Add(tsud);
+                    tabSpaceData = tsud;
 
                 isFirstItem = false;
             }
 
+            //the oldest item of a group is undone last, its settings are the ones from before the group
             if (tabSpaceData != null)
-            {
-                for (int i = tabSpaceData.Count - 1; i >= 0; i--)
-                    ApplyTabSpaceData(tabSpaceData[i], undo: true);
-            }
+                ApplyTabSpaceData(tabSpaceData, undo: true);
 
             return (finalCursor, finalSelection);
         }
@@ -515,7 +513,7 @@ namespace TextControlBoxNS.Core.Text
 
             CursorPosition finalCursor = null;
             TextSelection finalSelection = null;
-            List<TabSpaceUndoData> tabSpaceData = null;
+            TabSpaceUndoData tabSpaceData = null;
 
             bool isFirstItem = true;
             bool handleNextItem = true;
@@ -571,17 +569,14 @@ namespace TextControlBoxNS.Core.Text
                     finalSelection = item.SelectionAfter;
 
                 if (item.AdditionalData is TabSpaceUndoData tsud)
-                    (tabSpaceData ??= new List<TabSpaceUndoData>()).Add(tsud);
+                    tabSpaceData = tsud;
 
                 handleNextItem = item.HandleNextItemToo;
                 isFirstItem = false;
             }
 
             if (tabSpaceData != null)
-            {
-                for (int i = tabSpaceData.Count - 1; i >= 0; i--)
-                    ApplyTabSpaceData(tabSpaceData[i], undo: false);
-            }
+                ApplyTabSpaceData(tabSpaceData, undo: false);
 
             return (finalCursor, finalSelection);
         }

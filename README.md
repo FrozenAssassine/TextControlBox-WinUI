@@ -173,7 +173,7 @@ textBox.EnableSyntaxHighlighting = true;
 - `ScrollLineToCenter(int line)`: Scrolls a line to center.
 - `ScrollOneLineUp()`, `ScrollOneLineDown()`: Scrolls one line vertically.
 - `ScrollLineIntoView(int line)`: Brings a line into view.
-- `ScrollTopIntoView()`, `ScrollBottomIntoView()`: Scrolls to top/bottom.
+- `ScrollTopIntoView()`, `ScrollBottomIntoView()`: Scrolls so that the cursor line is at the top/bottom of the view.
 - `ScrollPageUp()`, `ScrollPageDown()`: Scrolls a full page.
 - `ScrollIntoViewHorizontally()`: Scrolls horizontally into view.
 - `ScrollIntoViewHorizontallyCentered()`: Centers the cursor column horizontally (useful for search matches, no-op in word wrap mode).

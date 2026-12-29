@@ -196,7 +196,7 @@ namespace TextControlBoxNS.Core.Renderer
             {
                 CanvasTextLayoutRegion[] regions = textLayout.GetCharacterRegions(renderedSelectionStart, renderedSelectionLength);
                 float width = fontSize / (scrollManager == null ? 4 : Math.Max(1, scrollManager.DefaultVerticalScrollSensitivity));
-                RenderSelectionRegions(ccls, regions, width, marginLeft, marginTop, selectionColor);
+                RenderSelectionRegions(ccls, regions, width, marginLeft, marginTop, textRenderer.ViewportHeight, selectionColor);
             }
             args.DrawingSession.DrawImage(canvasCommandList);
 
@@ -315,7 +315,7 @@ namespace TextControlBoxNS.Core.Renderer
             {
                 CanvasTextLayoutRegion[] regions = textLayout.GetCharacterRegions(renderedSelectionStart, renderedSelectionLength);
                 float width = fontSize / (scrollManager == null ? 4 : Math.Max(1, scrollManager.DefaultVerticalScrollSensitivity));
-                RenderSelectionRegions(ccls, regions, width, marginLeft, marginTop, selectionColor);
+                RenderSelectionRegions(ccls, regions, width, marginLeft, marginTop, textRenderer.ViewportHeight, selectionColor);
             }
             args.DrawingSession.DrawImage(canvasCommandList);
 
@@ -329,6 +329,7 @@ namespace TextControlBoxNS.Core.Renderer
             float defaultEmptyLineWidth,
             float marginLeft,
             float marginTop,
+            float viewportHeight,
             Color selectionColor)
         {
             if (regions == null || regions.Length == 0)
@@ -344,7 +345,7 @@ namespace TextControlBoxNS.Core.Renderer
                 float h = (float)bounds.Height;
 
                 // Viewport culling to prevent Direct2D texture overflow
-                if (y + marginTop > 2500 || y + h + marginTop < -500)
+                if (y + marginTop > viewportHeight + 500 || y + h + marginTop < -500)
                     continue;
 
                 float x = (float)bounds.X;

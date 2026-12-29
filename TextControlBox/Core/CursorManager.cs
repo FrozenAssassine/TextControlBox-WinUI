@@ -314,11 +314,13 @@ internal class CursorManager
     {
         ResetPreferredPosition();
         cursorPosition.CharacterPosition = currentLineManager.Length;
+        cursorPosition.IsTrailing = false;
     }
     public void MoveToLineStart(CursorPosition cursorPosition)
     {
         ResetPreferredPosition();
         cursorPosition.CharacterPosition = 0;
+        cursorPosition.IsTrailing = false;
     }
 
     public void SetToTextEnd()

@@ -22,9 +22,13 @@ internal partial class InputHandlerControl : TextBox
     private bool _commitPending;
 
     public bool IsComposing => _isComposing;
+    public bool IsCommitPending => _commitPending;
 
     public InputHandlerControl()
     {
+        //a correction replaces text in this box that was already handed over to the document
+        IsSpellCheckEnabled = false;
+        IsTextPredictionEnabled = false;
         DesiredCandidateWindowAlignment = CandidateWindowAlignment.BottomEdge;
         TextChanged += InputHandlerControl_TextChanged;
         TextCompositionStarted += InputHandlerControl_TextCompositionStarted;

@@ -60,11 +60,7 @@ internal class AddCharacterTextAction
             cursorManager.CharacterPosition = res.length + characterPos;
         }, cursorManager.LineNumber, text, isAutoPaired: res.length < text.Length);
 
-        if (currentLineManager.Length > longestLineManager.longestLineLength)
-        {
-            //the setter measures the line already
-            longestLineManager.longestIndex = cursorManager.LineNumber;
-        }
+        longestLineManager.CheckChangedLine(cursorManager.LineNumber);
     }
 
     public void HandleMultiLineTextWithoutSelection(string text, int splittedTextLength)

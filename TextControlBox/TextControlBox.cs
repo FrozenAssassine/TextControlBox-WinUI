@@ -318,7 +318,7 @@ public partial class TextControlBox : UserControl, IDisposable
     }
 
     /// <summary>
-    /// Scrolls the first line of the visible text into view.
+    /// Scrolls so that the line of the cursor is at the top of the view.
     /// </summary>
     public void ScrollTopIntoView()
     {
@@ -326,7 +326,7 @@ public partial class TextControlBox : UserControl, IDisposable
     }
 
     /// <summary>
-    /// Scrolls the last visible line of the visible text into view.
+    /// Scrolls so that the line of the cursor is at the bottom of the view.
     /// </summary>
     public void ScrollBottomIntoView()
     {

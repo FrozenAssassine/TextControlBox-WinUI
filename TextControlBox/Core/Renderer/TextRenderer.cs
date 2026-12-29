@@ -387,8 +387,8 @@ internal class TextRenderer
     // multi-megabyte line would otherwise create a giant measurement layout).
     private const int LongLineRowEstimateThreshold = 20_000;
     // Above this line count, whole-document measurement delegates to row-count estimation
-    // to avoid UI freezes during window resizing on huge files (e.g. 2 million lines).
-    private const int LargeDocumentWrapEstimateThreshold = 10_000;
+    // to avoid UI freezes during window resizing (a wrapping line takes about 0.03ms to measure).
+    private const int LargeDocumentWrapEstimateThreshold = 2_000;
     // Lines whose row count is only estimated (large documents). They are measured exactly once they get visible,
     // see EnsureExactWrapRows, because line numbers, caret and selection are placed with these counts.
     private bool[] _estimatedWrapRows = Array.Empty<bool>();
@@ -1007,12 +1007,7 @@ internal class TextRenderer
 
         if (wrapMetricsDirty || !wrapMetrics.IsValidFor(textManager.LinesCount))
         {
-            int charsPerRow = EstimateWrappedCharsPerRow(canvasText);
-            bool isLargeDoc = textManager.LinesCount >= LargeDocumentWrapEstimateThreshold;
-
-            _estimatedWrapRows = new bool[textManager.LinesCount];
-            wrapMetrics.Rebuild(textManager.LinesCount, i => MeasureWrappedRowCount(canvasText, i, charsPerRow, isLargeDoc));
-            wrapMetricsDirty = false;
+            RebuildWrapMetrics(canvasText);
             dirtyWrapLines.Clear();
             ClearLineLayoutCache();
             InvalidateCurrentLineLayout();
@@ -1027,16 +1022,67 @@ internal class TextRenderer
             bool patched = wrapMetrics.ApplyIncremental(
                 textManager.LinesCount, dirtyWrapLines, dirtyWrapLines.Count, IncrementalWrapRemeasureLimit,
                 i => MeasureWrappedRowCount(canvasText, i, charsPerRow, isLargeDoc));
-            if (!patched)
+            if (patched)
             {
-                _estimatedWrapRows = new bool[textManager.LinesCount];
-                wrapMetrics.Rebuild(textManager.LinesCount, i => MeasureWrappedRowCount(canvasText, i, charsPerRow, isLargeDoc));
-                wrapMetricsDirty = false;
+                foreach (int line in dirtyWrapLines)
+                {
+                    if (line < _measuredLines.Length && line < textManager.LinesCount)
+                        _measuredLines[line] = textManager.GetLineText(line);
+                }
+            }
+            else
+            {
+                RebuildWrapMetrics(canvasText);
                 ClearLineLayoutCache();
                 InvalidateCurrentLineLayout();
             }
             dirtyWrapLines.Clear();
         }
+    }
+
+    // The lines the current row counts belong to, and what they were measured with. An edit leaves all other lines as the
+    // same string objects, so a rebuild after an inserted or removed line only has to measure the lines that changed.
+    private string[] _measuredLines = Array.Empty<string>();
+    private (CanvasTextFormat format, float wrapWidth, int charsPerRow) _measuredWith;
+
+    private void RebuildWrapMetrics(CanvasControl canvasText)
+    {
+        int lineCount = textManager.LinesCount;
+        int charsPerRow = EstimateWrappedCharsPerRow(canvasText);
+        bool isLargeDoc = lineCount >= LargeDocumentWrapEstimateThreshold;
+
+        var measureWith = (TextFormat, cachedWrapWidth, charsPerRow);
+        string[] oldLines = _measuredWith == measureWith && wrapMetrics.IsValidFor(_measuredLines.Length) ? _measuredLines : Array.Empty<string>();
+        bool[] oldEstimated = _estimatedWrapRows;
+        var oldRows = new int[oldLines.Length];
+        for (int i = 0; i < oldRows.Length; i++)
+            oldRows[i] = wrapMetrics.GetRowCount(i);
+
+        string[] newLines = textManager.totalLines.Span.ToArray();
+        int sameAtStart = 0;
+        int maxSame = Math.Min(oldLines.Length, newLines.Length);
+        while (sameAtStart < maxSame && ReferenceEquals(oldLines[sameAtStart], newLines[sameAtStart]))
+            sameAtStart++;
+        int moved = newLines.Length - oldLines.Length;
+        int sameAtEnd = 0;
+        while (sameAtEnd < maxSame - sameAtStart && ReferenceEquals(oldLines[^(sameAtEnd + 1)], newLines[^(sameAtEnd + 1)]))
+            sameAtEnd++;
+
+        _estimatedWrapRows = new bool[lineCount];
+        wrapMetrics.Rebuild(lineCount, i =>
+        {
+            int old = i < newLines.Length - sameAtEnd ? i : i - moved;
+            if (old < oldLines.Length && ReferenceEquals(oldLines[old], newLines[i]))
+            {
+                _estimatedWrapRows[i] = old < oldEstimated.Length && oldEstimated[old];
+                return oldRows[old];
+            }
+            return MeasureWrappedRowCount(canvasText, i, charsPerRow, isLargeDoc);
+        });
+
+        _measuredLines = newLines;
+        _measuredWith = measureWith;
+        wrapMetricsDirty = false;
     }
 
     private static bool MayContainWideOrSpecialCharacters(string text)

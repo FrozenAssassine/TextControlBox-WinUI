@@ -148,7 +148,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         textLayoutManager.Init(textManager, zoomManager);
         autoIndentionManager.Init(textManager, tabSpaceManager);
         replaceManager.Init(canvasUpdateManager, undoRedo, textManager, searchManager, cursorManager, textActionManager, selectionRenderer, selectionManager, eventsManager, longestLineManager);
-        initializationManager.Init(eventsManager);
+        initializationManager.Init(eventsManager, DispatcherQueue);
         moveLineManager.Init(selectionManager, cursorManager, textManager, undoRedo);
         invisibleCharactersRenderer.Init(designHelper, scrollManager, zoomManager, textLayoutManager, whitespaceCharactersManager);
         linkHighlightManager.Init(textRenderer, this, eventsManager);
@@ -183,6 +183,8 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         PointerEventHandler Pointer(Action<CoreTextControlBox, object, PointerRoutedEventArgs> handler)
             => (sender, args) => { if (weakOwner.TryGetTarget(out var owner)) handler(owner, sender, args); };
 
+        //also raised when the graphics device was lost and replaced, brushes only work on the device that created them
+        Canvas_Text.CreateResources += (sender, args) => { if (weakOwner.TryGetTarget(out var owner)) owner.Canvas_Text_CreateResources(args); };
         Canvas_Text.Draw += Draw(static (owner, sender, args) => owner.Canvas_Text_Draw(sender, args));
         Canvas_Cursor.Draw += Draw(static (owner, sender, args) => owner.Canvas_Cursor_Draw(sender, args));
         Canvas_Selection.Draw += Draw(static (owner, sender, args) => owner.Canvas_Selection_Draw(sender, args));
@@ -221,6 +223,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         caretBlinkManager?.Stop();
         pointerActionsManager?.CleanUp();
         inputHandler?.StopClearTimer();
+        scrollManager?.CancelSmoothScroll();
     }
 
     private void CoreTextControlBox_ActualThemeChanged(FrameworkElement sender, object args)
@@ -263,6 +266,17 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         if (inputHandler.IsComposing)
             return;
 
+        AddTypedText(false);
+    }
+
+    internal void FlushTypedText(bool modifierJustPressed)
+    {
+        if (!inputHandler.IsCommitPending)
+            AddTypedText(modifierJustPressed);
+    }
+
+    private void AddTypedText(bool ignoreModifiers)
+    {
         //only the part typed since the last call, the box is not cleared after every character (see InputHandlerControl)
         string newText = inputHandler.TakeNewText();
         if (newText.Length == 0 || IsReadOnly || newText.Equals("\t", StringComparison.OrdinalIgnoreCase))
@@ -271,7 +285,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         //Prevent key-entering if control key is pressed
         var ctrl = Utils.IsKeyPressed(VirtualKey.Control);
         var menu = Utils.IsKeyPressed(VirtualKey.Menu);
-        if (ctrl && !menu || menu && !ctrl)
+        if (!ignoreModifiers && (ctrl && !menu || menu && !ctrl))
             return;
 
         textActionManager.AddCharacter(newText);
@@ -283,6 +297,10 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
 
         if (inputHandler.IsComposing || (int)e.Key == 229)
             return;
+
+        //the text of the previous key can still wait for its event, but it belongs in front of what this key does.
+        //With Ctrl it would even be dropped: "a" and then quickly Ctrl + S saved the text without the "a".
+        FlushTypedText(e.Key is VirtualKey.Control or VirtualKey.Menu && !e.KeyStatus.WasKeyDown);
 
         if (e.Key == VirtualKey.Tab)
         {
@@ -1084,6 +1102,30 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
     // index momentarily disagree and CanvasTextLayout.GetCharacterRegions throws E_INVALIDARG).
     // Guarding each draw handler turns the worst case into a single skipped frame (the canvas
     // redraws on the next invalidation) instead of a crash.
+    private void Canvas_Text_CreateResources(Microsoft.Graphics.Canvas.UI.CanvasCreateResourcesEventArgs args)
+    {
+        if (args.Reason == Microsoft.Graphics.Canvas.UI.CanvasCreateResourcesReason.FirstTime)
+            return;
+
+        designHelper.ColorResourcesCreated = false;
+        textRenderer.NeedsUpdateTextLayout = true;
+        canvasUpdateManager.UpdateAll();
+    }
+
+    //The canvas only replaces a lost device when it notices the error, but the draw handlers catch it
+    private static void CheckDeviceLost(CanvasControl canvas, Exception ex)
+    {
+        try
+        {
+            if (canvas.Device != null && canvas.Device.IsDeviceLost(ex.HResult))
+                canvas.Device.RaiseDeviceLost();
+        }
+        catch (Exception deviceException)
+        {
+            System.Diagnostics.Debug.WriteLine($"TextControlBox: device lost check failed: {deviceException}");
+        }
+    }
+
     private void Canvas_Text_Draw(CanvasControl sender, CanvasDrawEventArgs args)
     {
         try
@@ -1093,6 +1135,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"TextControlBox: Canvas_Text_Draw failed: {ex}");
+            CheckDeviceLost(sender, ex);
         }
         initializationManager.CanvasDrawed(0);
     }
@@ -1105,6 +1148,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"TextControlBox: Canvas_Selection_Draw failed: {ex}");
+            CheckDeviceLost(sender, ex);
         }
         initializationManager.CanvasDrawed(1);
     }
@@ -1117,6 +1161,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"TextControlBox: Canvas_Cursor_Draw failed: {ex}");
+            CheckDeviceLost(sender, ex);
         }
         initializationManager.CanvasDrawed(2);
     }
@@ -1135,6 +1180,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"TextControlBox: Canvas_LineNumber_Draw failed: {ex}");
+            CheckDeviceLost(sender, ex);
         }
     }
 

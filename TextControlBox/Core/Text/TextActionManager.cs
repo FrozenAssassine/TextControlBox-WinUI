@@ -222,7 +222,10 @@ namespace TextControlBoxNS.Core.Text
             if (selectionManager.WholeLineWithBreakSelected() && cleaned.EndsWith(textManager.NewLineCharacter, StringComparison.Ordinal))
                 cleaned = cleaned.Substring(0, cleaned.Length - textManager.NewLineCharacter.Length);
 
+            //an own undo step, a single pasted word looks like typed text
+            undoRedo.EndBatch();
             AddCharacter(cleaned, autoPair: false);
+            undoRedo.EndBatch();
         }
 
         private static bool TrySetClipboard(DataPackage dataPackage)
@@ -230,13 +233,23 @@ namespace TextControlBoxNS.Core.Text
             try
             {
                 Clipboard.SetContent(dataPackage);
-                return true;
             }
             catch (Exception ex) when (ex is not OutOfMemoryException) //the clipboard can be locked by another application
             {
                 Debug.WriteLine("Clipboard exception: " + ex.Message);
                 return false;
             }
+
+            try
+            {
+                //otherwise the text is gone from the clipboard as soon as the app gets closed
+                Clipboard.Flush();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Debug.WriteLine("Clipboard flush exception: " + ex.Message);
+            }
+            return true;
         }
         public void PasteLine(string text)
         {
@@ -602,7 +615,9 @@ namespace TextControlBoxNS.Core.Text
             }
             else
             {
+                //does everything below already, a second TextChanged event would be raised for one edit
                 addNewLineTextAction.ReplaceSelectionWithNewLine();
+                return;
             }
 
             selectionManager.ClearSelection();
@@ -657,6 +672,9 @@ namespace TextControlBoxNS.Core.Text
                 selectionManager.ClearSelection();
 
             bool hasSelection = selectionManager.HasSelection;
+            //more lines than the one of the cursor change
+            if (hasSelection)
+                coreTextbox.textRenderer.InvalidateWrapMetrics();
             if (!hasSelection && text.Length == 0)
                 return;
 
