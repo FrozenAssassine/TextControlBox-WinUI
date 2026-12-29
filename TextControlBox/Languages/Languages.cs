@@ -727,7 +727,7 @@ namespace TextControlBoxNS.Languages
             };
             this.Highlights = new SyntaxHighlights[]
             {
-                new SyntaxHighlights("[a-zA-Z-]+.*;", "#ff5500", "#00ffff"),//properties
+                new SyntaxHighlights("(?<=^[^a-zA-Z\\n-]*)[a-zA-Z-].*;", "#ff5500", "#00ffff"),//properties
                 new SyntaxHighlights("\\b([a-zA-Z_-][a-zA-Z0-9_-]*)(?=\\()", "#bb00bb", "#00ff99"),//functions
                 //only starts at a line start or behind "}" and never rescans the same text, so long lines stay linear
                 new SyntaxHighlights("(?:^|(?<=\\}))(?>[^{}\\r\\n]*)\\s*{", "#227700", "#44ff00"),//classname

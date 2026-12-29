@@ -55,7 +55,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
     public readonly MoveLineManager moveLineManager;
     private readonly WhitespaceCharactersRenderer invisibleCharactersRenderer;
     private readonly WhitespaceCharactersManager whitespaceCharactersManager;
-    private readonly LinkHighlightManager linkHighlightManager;
+    internal readonly LinkHighlightManager linkHighlightManager;
     private readonly LinkRenderer linkRenderer;
     internal bool _isTouchScrolling = false;
 
@@ -2013,7 +2013,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
     public new bool IsLoaded => initializationManager.initDone;
     public bool ShowWhitespaceCharacters { get => whitespaceCharactersManager.ShowWhitespaceCharacters; set { whitespaceCharactersManager.ShowWhitespaceCharacters = value; canvasUpdateManager.UpdateText(); } }
     public Thickness SelectionScrollStartBorderDistance { get; set; } = new Thickness(35, 35, 35, 35);
-    public bool HighlightLinks { get => linkHighlightManager.HighlightLinks; set { linkHighlightManager.HighlightLinks = value; canvasUpdateManager.UpdateAll(); } }
+    public bool HighlightLinks { get => linkHighlightManager.HighlightLinks; set { linkHighlightManager.HighlightLinks = value; textRenderer.NeedsUpdateTextLayout = true; canvasUpdateManager.UpdateAll(); } }
     public bool HighlightLineWhenNotFocused { get => lineHighlighterManager._HighlightLineWhenNotFocused; set { lineHighlighterManager._HighlightLineWhenNotFocused = value; canvasUpdateManager.UpdateText(); } }
     public bool CanUndo => undoRedo.CanUndo;
     public bool CanRedo => undoRedo.CanRedo;

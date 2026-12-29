@@ -74,8 +74,11 @@ namespace TextControlBoxNS.Core.Renderer
 
                     for (int i = startLine + 1; i < startLine + renderedLines && i < textManager.LinesCount; i++)
                     {
-                        int rowCount = textRenderer.GetWrappedRowCount(i);
                         LineNumberContent.AppendLine((i + 1).ToString());
+                        //the last one, its rows go on far below the viewport
+                        if (textRenderer.ShouldVirtualizeWrappedLine(i))
+                            break;
+                        int rowCount = textRenderer.GetWrappedRowCount(i);
                         for (int r = 1; r < rowCount; r++)
                             LineNumberContent.AppendLine();
                     }
@@ -165,9 +168,7 @@ namespace TextControlBoxNS.Core.Renderer
             float textVerticalAdjustment = Math.Max(1f, (float)Math.Round(1.5f * zoomFactor));
 
             float drawLineNumberOffsetY = (textRenderer.IsWordWrapEnabled
-                ? (textRenderer.IsVirtualizedWrappedLine
-                    ? textRenderer.SingleLineHeight
-                    : textRenderer.SingleLineHeight - (textRenderer.WrappedStartRowOffset * textRenderer.SingleLineHeight))
+                ? textRenderer.SingleLineHeight - (textRenderer.LayoutStartRowOffset * textRenderer.SingleLineHeight)
                 : textRenderer.SingleLineHeight) - textVerticalAdjustment - textRenderer.VerticalSubLineOffset;
 
             int renderedVisualRows = textRenderer.IsWordWrapEnabled

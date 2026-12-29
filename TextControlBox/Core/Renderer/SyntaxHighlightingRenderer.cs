@@ -1,5 +1,4 @@
 using Microsoft.Graphics.Canvas.Text;
-using Microsoft.UI.Xaml;
 using System;
 using System.Buffers;
 using System.Collections.Generic;
@@ -16,33 +15,33 @@ internal class SyntaxHighlightingRenderer
     public readonly static FontWeight BoldFont = new FontWeight(600);
     public const FontStyle ItalicFont = FontStyle.Italic;
 
-    public const int MaxHighlightTextLength = 20_000;
+    // Text the rules run over in one go, about 10ms. Longer text is cut to the visible columns first.
+    public const int MaxHighlightTextLength = 100_000;
     // Limits the formatting ranges handed to DirectWrite. The rules are merged per character first, so this counts
     // the runs of equal formatting that are actually visible, not the single rule matches. 150 lines of dense code
-    // need about 2000 runs. SetColor gets slower than linear above that (~10ms for 2500, ~25ms for 4000 ranges).
-    public const int MaxHighlightsPerFrame = 2_500;
+    // need about 2000 runs. SetColor gets slower than linear (~12ms for 2500, ~45ms for 5000, ~160ms for 10000 ranges).
+    // When there are more, only the part of the text that is on screen gets its colors, see TextRenderer.
+    public const int MaxHighlightsPerFrame = 5_000;
     // Highlighting runs on the UI thread on every rebuild of the visible text. When the rules together need
     // longer than this, the remaining rules are skipped for the frame instead of freezing the editor.
     public const int MaxHighlightMillisecondsPerFrame = 150;
+
+    // A string or tag that begins on screen is only found with its end, so text right of the screen is matched too
+    private const int ColumnContextLength = 500;
 
     private const byte StyleBold = 1, StyleItalic = 2, StyleUnderline = 4;
 
     internal readonly record struct HighlightRun(int Start, int Length, Windows.UI.Color Color, bool Bold, bool Italic, bool Underlined);
 
-    public static void UpdateSyntaxHighlighting(LineSliceResult lineSliceResult, string newLineCharacter, CanvasTextLayout drawnTextLayout, ApplicationTheme theme, SyntaxHighlightLanguage syntaxHighlightingLanguage, bool syntaxHighlighting)
+    public static void ApplyHighlightRuns(CanvasTextLayout drawnTextLayout, List<HighlightRun> runs)
     {
-        if (!syntaxHighlighting || drawnTextLayout == null || string.IsNullOrEmpty(lineSliceResult.Text))
+        if (drawnTextLayout == null)
             return;
 
-        // Skip syntax highlighting when the rendered text exceeds the safety threshold.
-        // DirectWrite and Direct2D device-lock contention during thousands of range allocations
-        // can stall the GPU queue or deadlock with swapchain resizing.
-        if (lineSliceResult.Text.Length > MaxHighlightTextLength)
-            return;
-
-        var runs = ComputeHighlightRuns(syntaxHighlightingLanguage, lineSliceResult.Text, lineSliceResult.Lines, newLineCharacter, theme == ApplicationTheme.Light);
-        foreach (var run in runs)
+        int count = Math.Min(runs.Count, MaxHighlightsPerFrame);
+        for (int i = 0; i < count; i++)
         {
+            var run = runs[i];
             try
             {
                 drawnTextLayout.SetColor(run.Start, run.Length, run.Color);
@@ -55,10 +54,82 @@ internal class SyntaxHighlightingRenderer
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"UpdateSyntaxHighlighting: DirectWrite formatting failed: {ex.Message}");
+                System.Diagnostics.Debug.WriteLine($"ApplyHighlightRuns: DirectWrite formatting failed: {ex.Message}");
                 break;
             }
         }
+    }
+
+    /// <summary>Cuts the runs to the characters [<paramref name="start"/>, <paramref name="end"/>).</summary>
+    internal static List<HighlightRun> ClipRuns(List<HighlightRun> runs, int start, int end)
+    {
+        var result = new List<HighlightRun>();
+        foreach (var run in runs)
+        {
+            int from = Math.Max(run.Start, start);
+            int to = Math.Min(run.Start + run.Length, end);
+            if (from < to)
+                result.Add(run with { Start = from, Length = to - from });
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Highlights only the columns [<paramref name="columnStart"/>, <paramref name="columnEnd"/>) of every line. The
+    /// text far right of them is not needed, the text left of them is still matched as long as it is not too long, because a
+    /// string or comment can begin there. The layout holds the columns [layoutStart, layoutStart + layoutLength) of the lines.
+    /// </summary>
+    internal static List<HighlightRun> ComputeHighlightRunsInColumns(SyntaxHighlightLanguage language, ReadOnlySpan<string> lines, string newLineCharacter, bool isLightTheme,
+        int columnStart, int columnEnd, int layoutStart = 0, int layoutLength = int.MaxValue, bool monospace = true)
+    {
+        var result = new List<HighlightRun>();
+        if (language == null)
+            return result;
+
+        long cutEnd = (long)columnEnd + ColumnContextLength;
+        long lengthFromStart = 0;
+        foreach (string line in lines)
+            lengthFromStart += Math.Min(line.Length, cutEnd) + newLineCharacter.Length;
+
+        //rules like the csv one count from the start of the line and are cheap compared to a list of patterns
+        bool hasRules = language.HighlightRules != null && language.HighlightRules.Length > 0;
+        int cutStart = lengthFromStart <= (hasRules ? MaxHighlightTextLength * 4 : MaxHighlightTextLength) ? 0 : columnStart;
+
+        var cutLines = new string[lines.Length];
+        for (int i = 0; i < lines.Length; i++)
+        {
+            int end = (int)Math.Min(lines[i].Length, cutEnd);
+            cutLines[i] = cutStart >= end ? "" : lines[i].Substring(cutStart, end - cutStart);
+        }
+
+        var runs = ComputeHighlightRuns(language, string.Join(newLineCharacter, cutLines), cutLines, newLineCharacter, isLightTheme, int.MaxValue);
+
+        int cutLineStart = 0, layoutLineStart = 0, runIndex = 0;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            int cutLineEnd = cutLineStart + cutLines[i].Length;
+            //tabs and wide characters move the text to the right, so the visible columns begin further left
+            bool plain = monospace && !lines[i].AsSpan().ContainsAnyExceptInRange(' ', '~');
+            int visibleStart = Math.Max(plain ? columnStart : 0, layoutStart);
+            long visibleEnd = Math.Min(columnEnd, (long)layoutStart + layoutLength);
+
+            for (; runIndex < runs.Count && runs[runIndex].Start < cutLineEnd; runIndex++)
+            {
+                var run = runs[runIndex];
+                int from = Math.Max(Math.Max(run.Start, cutLineStart) - cutLineStart + cutStart, visibleStart);
+                int to = (int)Math.Min(Math.Min(run.Start + run.Length, cutLineEnd) - cutLineStart + cutStart, visibleEnd);
+                if (from < to)
+                    result.Add(run with { Start = layoutLineStart + from - layoutStart, Length = to - from });
+
+                //the run continues in the next line, a block comment for example
+                if (run.Start + run.Length > cutLineEnd)
+                    break;
+            }
+
+            cutLineStart = cutLineEnd + newLineCharacter.Length;
+            layoutLineStart += Math.Clamp(lines[i].Length - layoutStart, 0, layoutLength) + newLineCharacter.Length;
+        }
+        return result;
     }
 
     // The rules are applied in order and a later rule overwrites an earlier one. That is done on a per character

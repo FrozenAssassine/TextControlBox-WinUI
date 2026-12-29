@@ -16,7 +16,10 @@ internal class ScrollManager
     public double _HorizontalScrollSensitivity = 1;
     public double _VerticalScrollSensitivity = 1;
     public int DefaultVerticalScrollSensitivity = 4;
-    public float OldHorizontalScrollValue = 0;
+    // The caret position that was scrolled into view last. Not compared by pixels: in a sliced long line the pixel position
+    // is only estimated and changes while scrolling, which pulled the view back to the caret.
+    private (int line, int character, float fontSize)? _revealedCaret = null;
+    private (int, int, float) CurrentCaret => (cursorManager.LineNumber, cursorManager.CharacterPosition, zoomManager.ZoomedFontSize);
 
     // The single pixel-based scroll-position seam (see IScrollOffsetSource). Phase 1 backs it with the
     // two ScrollBar primitives; VerticalScroll / HorizontalScroll below keep their legacy scrollbar-unit /
@@ -269,11 +272,11 @@ internal class ScrollManager
             ? (float)canvasText.ActualWidth
             : (coreTextbox != null && coreTextbox.ActualWidth > 10 ? (float)coreTextbox.ActualWidth : 800f);
 
+        if (_revealedCaret == CurrentCaret)
+            return false;
+
         textRenderer.UpdateCurrentLineTextLayout(canvasText);
         float curPosInLine = GetCurrentCursorPixelPositionInLine();
-
-        if (curPosInLine == OldHorizontalScrollValue)
-            return false;
 
         double visibleStart = OffsetSource.HorizontalOffset;
         double visibleEnd = visibleStart + viewportWidth;
@@ -290,7 +293,7 @@ internal class ScrollManager
             OffsetSource.HorizontalOffset = Math.Min(curPosInLine - viewportWidth + 5, horizontalScrollBar.Maximum + 5);
         }
 
-        OldHorizontalScrollValue = curPosInLine;
+        _revealedCaret = CurrentCaret;
 
         if (update)
             canvasHelper.UpdateAll();
@@ -303,7 +306,7 @@ internal class ScrollManager
     /// <see cref="ScrollIntoViewHorizontal"/> — which reveals the column at the nearest edge (so a match far
     /// to the right lands pinned against the right edge) — this places the column in the middle of the
     /// visible width, which is what "jump to a search match" wants. It records the resolved column in
-    /// <see cref="OldHorizontalScrollValue"/> so the per-draw <see cref="EnsureHorizontalScrollBounds"/> →
+    /// <see cref="_revealedCaret"/> so the per-draw <see cref="EnsureHorizontalScrollBounds"/> →
     /// <see cref="ScrollIntoViewHorizontal"/> pass sees the column as already handled and keeps the centered
     /// offset instead of re-revealing it at the edge.
     /// </summary>
@@ -313,7 +316,7 @@ internal class ScrollManager
         {
             if (OffsetSource.HorizontalOffset != 0)
                 OffsetSource.HorizontalOffset = 0;
-            OldHorizontalScrollValue = 0;
+            _revealedCaret = null;
             return false;
         }
 
@@ -331,7 +334,7 @@ internal class ScrollManager
         if (changed)
             OffsetSource.HorizontalOffset = target;
 
-        OldHorizontalScrollValue = curPosInLine;
+        _revealedCaret = CurrentCaret;
 
         if (update)
             canvasHelper.UpdateAll();
@@ -393,6 +396,7 @@ internal class ScrollManager
             horizontalScrollBar.ViewportSize = viewportWidth;
             horizontalScrollBar.Maximum = 0;
             horizontalScrollBar.Value = 0;
+            _revealedCaret = null;
             return;
         }
 

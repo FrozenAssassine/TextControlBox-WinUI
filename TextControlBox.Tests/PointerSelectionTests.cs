@@ -92,11 +92,11 @@ public class PointerSelectionTests
         Point clickPoint = new Point(caret.X + 2, hitY);
 
         // Click 1: single click
-        core.pointerActionsManager.PointerPressedAction(core, clickPoint, leftButtonPressed: true, rightButtonPressed: false);
+        core.pointerActionsManager.PointerPressedAction(core, clickPoint, leftButtonPressed: true, rightButtonPressed: false, shiftPressed: false);
         core.pointerActionsManager.PointerReleasedAction(clickPoint);
 
         // Click 2: double click
-        core.pointerActionsManager.PointerPressedAction(core, clickPoint, leftButtonPressed: true, rightButtonPressed: false);
+        core.pointerActionsManager.PointerPressedAction(core, clickPoint, leftButtonPressed: true, rightButtonPressed: false, shiftPressed: false);
 
         Assert.IsTrue(core.selectionManager.HasSelection);
         var ordered = core.selectionManager.OrderTextSelectionSeparated();
@@ -134,11 +134,11 @@ public class PointerSelectionTests
         Point clickPointWorld = new Point(caretWorld.X + 2, hitY);
 
         // Click 1
-        core.pointerActionsManager.PointerPressedAction(core, clickPointWorld, leftButtonPressed: true, rightButtonPressed: false);
+        core.pointerActionsManager.PointerPressedAction(core, clickPointWorld, leftButtonPressed: true, rightButtonPressed: false, shiftPressed: false);
         core.pointerActionsManager.PointerReleasedAction(clickPointWorld);
 
         // Click 2 (double click)
-        core.pointerActionsManager.PointerPressedAction(core, clickPointWorld, leftButtonPressed: true, rightButtonPressed: false);
+        core.pointerActionsManager.PointerPressedAction(core, clickPointWorld, leftButtonPressed: true, rightButtonPressed: false, shiftPressed: false);
 
         // Drag forward to "test" (char 14)
         Point dragPointTest = new Point(caretTest.X + 2, hitY);
@@ -183,15 +183,15 @@ public class PointerSelectionTests
         Point clickPointLine1 = new Point(hitX, line1Y);
 
         // Click 1
-        core.pointerActionsManager.PointerPressedAction(core, clickPointLine1, leftButtonPressed: true, rightButtonPressed: false);
+        core.pointerActionsManager.PointerPressedAction(core, clickPointLine1, leftButtonPressed: true, rightButtonPressed: false, shiftPressed: false);
         core.pointerActionsManager.PointerReleasedAction(clickPointLine1);
 
         // Click 2
-        core.pointerActionsManager.PointerPressedAction(core, clickPointLine1, leftButtonPressed: true, rightButtonPressed: false);
+        core.pointerActionsManager.PointerPressedAction(core, clickPointLine1, leftButtonPressed: true, rightButtonPressed: false, shiftPressed: false);
         core.pointerActionsManager.PointerReleasedAction(clickPointLine1);
 
         // Click 3: triple click on Line 1
-        core.pointerActionsManager.PointerPressedAction(core, clickPointLine1, leftButtonPressed: true, rightButtonPressed: false);
+        core.pointerActionsManager.PointerPressedAction(core, clickPointLine1, leftButtonPressed: true, rightButtonPressed: false, shiftPressed: false);
 
         Assert.IsTrue(core.selectionManager.HasSelection);
         var ordered = core.selectionManager.OrderTextSelectionSeparated();
