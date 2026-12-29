@@ -1,4 +1,5 @@
-﻿
+using System;
+
 namespace TextControlBoxNS.Core;
 
 internal class EventsManager
@@ -46,15 +47,27 @@ internal class EventsManager
         this.cursorManager = cursorManager;
     }
 
+    private Exception _hostException;
+
+    //Used as exception filter: only remembers the exception and never catches it, so it reaches the caller unchanged
+    private bool MarkHostException(Exception ex)
+    {
+        _hostException = ex;
+        return false;
+    }
+
+    /// <summary>True when the exception was thrown by a TextChanged, SelectionChanged or LinkClicked handler of the hosting app.
+    /// These are raised after an edit is complete. Other events can be raised in the middle of an undo step and do not count.</summary>
+    internal bool IsHostException(Exception ex) => ex != null && ReferenceEquals(ex, _hostException);
+
     public void CallTextChanged()
     {
-        if (TextChanged == null)
-            return;
-
+        //also without a subscriber, the search lines have to follow the text
         if (searchManager.IsSearchOpen)
             searchManager.UpdateSearchLines();
 
-        TextChanged?.Invoke();
+        try { TextChanged?.Invoke(); }
+        catch (Exception ex) when (MarkHostException(ex)) { }
     }
 
     public void CallSelectionChanged()
@@ -65,7 +78,8 @@ internal class EventsManager
         args.CharacterPositionInLine = cursorManager.GetCurPosInLine() + 1;
         args.LineNumber = cursorManager.LineNumber;
 
-        SelectionChanged.Invoke(args);
+        try { SelectionChanged.Invoke(args); }
+        catch (Exception ex) when (MarkHostException(ex)) { }
     }
 
     public void CallZoomChanged(int zoomFactor)
@@ -93,7 +107,8 @@ internal class EventsManager
 
     public void CallLinkClicked(string url)
     {
-        LinkClicked?.Invoke(url);
+        try { LinkClicked?.Invoke(url); }
+        catch (Exception ex) when (MarkHostException(ex)) { }
     }
   
     public void CallTabsSpacesChanged(bool spacesInsteadTabs, int spaces)

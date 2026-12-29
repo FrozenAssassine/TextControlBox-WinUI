@@ -120,7 +120,11 @@ internal class ReplaceManager
 
         //like ReplaceAll: a "\n" in a CRLF document would otherwise end up inside a single line
         replaceWord = LineEndings.CleanLineEndings(replaceWord ?? "", textManager.LineEnding);
-        var res = searchManager.FindNext(cursorManager.currentCursorPosition);
+        //the match that FindNext / FindPrevious selected gets replaced, not the one behind it
+        var selectedMatch = searchManager.GetSelectedMatch();
+        var res = selectedMatch != null
+            ? new InternSearchResult(SearchResult.Found, selectedMatch)
+            : searchManager.FindNext(cursorManager.currentCursorPosition);
         if (res.Selection != null)
         {
             selectionManager.SetSelection(res.Selection);

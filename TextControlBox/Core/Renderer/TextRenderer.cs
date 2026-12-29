@@ -475,10 +475,93 @@ internal class TextRenderer
         invisibleCharactersRenderer.CheckDispose();
     }
 
-    //Check whether the current line is outside the bounds of the visible area
+    //Check whether the line is outside the bounds of the visible area. NumberOfRenderedLines can not be used here,
+    //it contains buffer lines that are drawn below the viewport.
     public bool OutOfRenderedArea(int line)
     {
-        return line < NumberOfStartLine || line >= NumberOfStartLine + NumberOfRenderedLines;
+        float lineHeight = Math.Max(1, SingleLineHeight);
+        if (IsWordWrapEnabled)
+            EnsureWrapMetrics(coreTextbox.canvasText);
+
+        double offset = scrollManager.OffsetSource.VerticalOffset;
+        double top = GetLineVisualStartRow(line) * (double)lineHeight;
+        double bottom = top + GetRenderedVisualRowCount(line, 1) * (double)lineHeight;
+        return bottom < offset + lineHeight - 0.5 || top + lineHeight > offset + VisibleTextHeight + 0.5;
+    }
+
+    /// <summary>Height of the text area, with fallbacks for a control that was not laid out yet.</summary>
+    internal float ViewportHeight
+    {
+        get
+        {
+            if (coreTextbox?.canvasText != null && coreTextbox.canvasText.ActualHeight > 10)
+                return (float)coreTextbox.canvasText.ActualHeight;
+            if (coreTextbox != null && coreTextbox.ActualHeight > 10)
+                return (float)coreTextbox.ActualHeight;
+            return scrollGrid != null && scrollGrid.ActualHeight > 10 ? (float)scrollGrid.ActualHeight : 600f;
+        }
+    }
+
+    /// <summary>The part of the viewport that rows are placed in, the first one starts at <see cref="TopInset"/>.</summary>
+    internal float VisibleTextHeight => Math.Max(SingleLineHeight, ViewportHeight - TopInset);
+
+    /// <summary>Number of rows that fit completely into the viewport. Scrolling and paging have to use this one,
+    /// <see cref="NumberOfRenderedLines"/> also counts the buffer lines below the viewport.</summary>
+    internal int FullyVisibleRows => Math.Max(1, (int)(VisibleTextHeight / Math.Max(1, SingleLineHeight)));
+
+    /// <summary>Scroll range for the current text, in scrollbar units.</summary>
+    internal double GetVerticalScrollMaximum()
+    {
+        int rows = IsWordWrapEnabled ? wrapMetrics.TotalVisualRows + WrappedBottomBufferRows : textManager.LinesCount + 1;
+        return Math.Max(0, (rows * (double)SingleLineHeight - ViewportHeight) / scrollManager.DefaultVerticalScrollSensitivity);
+    }
+
+    /// <summary>Visual row of a document position, independent of what is currently drawn.</summary>
+    internal int GetVisualRowOfPosition(CanvasControl canvasText, int lineIndex, int characterPosition)
+    {
+        if (!IsWordWrapEnabled)
+            return lineIndex;
+
+        EnsureWrapMetrics(canvasText);
+        int startRow = GetLineVisualStartRow(lineIndex);
+        characterPosition = Math.Clamp(characterPosition, 0, textManager.GetLineLength(lineIndex));
+        if (ShouldVirtualizeWrappedLine(lineIndex))
+            return startRow + characterPosition / Math.Max(1, EstimateWrappedCharsPerRow(canvasText));
+
+        CanvasTextLayout layout = GetOrCreateWrappedLineLayout(canvasText, lineIndex);
+        if (layout == null)
+            return startRow;
+
+        float baseRowY = layout.GetCaretPosition(0, false).Y;
+        var caret = GetWrappedCaretPosition(layout, characterPosition, false);
+        return startRow + Math.Max(0, (int)Math.Round((caret.Y - baseRowY) / Math.Max(1, SingleLineHeight)));
+    }
+
+    /// <summary>Large documents start with estimated row counts. Measures the lines that can be on screen together
+    /// with <paramref name="lineIndex"/>, so a scroll target calculated from them is exact.</summary>
+    internal void EnsureExactWrapRowsAround(CanvasControl canvasText, int lineIndex)
+    {
+        if (!IsWordWrapEnabled)
+            return;
+
+        EnsureWrapMetrics(canvasText);
+        int rows = FullyVisibleRows;
+        int last = Math.Min(textManager.LinesCount - 1, lineIndex + rows);
+        for (int i = Math.Max(0, lineIndex - rows); i <= last; i++)
+            EnsureExactWrapRows(canvasText, i, 1);
+    }
+
+    /// <summary>Measures estimated lines from the first visible one on. Lines above stay as they are, so the view does not move.</summary>
+    internal void EnsureExactVisibleWrapRows(CanvasControl canvasText)
+    {
+        if (!IsWordWrapEnabled)
+            return;
+
+        EnsureWrapMetrics(canvasText);
+        int row = GetStartVisualRowFromScroll();
+        int line = GetDocumentLineFromVisualRow(row);
+        int rowsIntoLine = Math.Max(0, row - GetLineVisualStartRow(line));
+        EnsureExactWrapRows(canvasText, line, GetVisibleVisualRowCount(canvasText, 2) + rowsIntoLine);
     }
 
     public void UpdateCurrentLineTextLayout(CanvasControl canvasText)
@@ -1487,11 +1570,7 @@ internal class TextRenderer
         if (IsWordWrapEnabled)
             return CalculateWrappedLinesToRender(coreTextbox.canvasText, singleLineHeight);
 
-        float viewportHeight = coreTextbox.canvasText != null && coreTextbox.canvasText.ActualHeight > 10
-            ? (float)coreTextbox.canvasText.ActualHeight
-            : (coreTextbox != null && coreTextbox.ActualHeight > 10
-                ? (float)coreTextbox.ActualHeight
-                : (scrollGrid != null && scrollGrid.ActualHeight > 10 ? (float)scrollGrid.ActualHeight : 600f));
+        float viewportHeight = ViewportHeight;
 
         //Measure text position and apply the value to the scrollbar
         scrollManager.verticalScrollBar.Maximum = Math.Max(0, ((textManager.LinesCount + 1) * singleLineHeight - viewportHeight) / scrollManager.DefaultVerticalScrollSensitivity);

@@ -110,7 +110,6 @@ namespace TextControlBoxNS.Core.Text
             //Do the Undo
             coreTextbox.ChangeCursor(InputSystemCursorShape.Wait);
             var(cursor, selection) = undoRedo.Undo(stringManager);
-            eventsManager.CallTextChanged();
             coreTextbox.ChangeCursor(InputSystemCursorShape.IBeam);
 
             longestLineManager.needsRecalculation = true;
@@ -120,6 +119,9 @@ namespace TextControlBoxNS.Core.Text
 
             scrollManager.UpdateScrollToShowCursor(false);
             canvasUpdateManager.UpdateAll();
+
+            //last, a handler must not see the new text together with the old cursor and selection
+            eventsManager.CallTextChanged();
         }
         public void Redo()
         {
@@ -129,7 +131,6 @@ namespace TextControlBoxNS.Core.Text
             //Do the Redo
             coreTextbox.ChangeCursor(InputSystemCursorShape.Wait);
             var (cursor, selection) = undoRedo.Redo(stringManager);
-            eventsManager.CallTextChanged();
             coreTextbox.ChangeCursor(InputSystemCursorShape.IBeam);
 
             longestLineManager.needsRecalculation = true;
@@ -139,6 +140,9 @@ namespace TextControlBoxNS.Core.Text
 
             scrollManager.UpdateScrollToShowCursor(false);
             canvasUpdateManager.UpdateAll();
+
+            //last, a handler must not see the new text together with the old cursor and selection
+            eventsManager.CallTextChanged();
         }
 
         //Trys running the code and clears the memory if OutOfMemoryException gets thrown
@@ -373,11 +377,15 @@ namespace TextControlBoxNS.Core.Text
                     return;
                 }
 
+                //Copy before anything is cleared: the lines can come from the Lines property (the list that gets cleared),
+                //and a source that throws while it is enumerated must not cost the current text
+                var newLines = new PooledList<string>(lines);
+
                 selectionManager.ClearSelection();
                 undoRedo.ClearAll();
 
                 textManager.ClearText();
-                textManager.totalLines = new Collections.Pooled.PooledList<string>(lines);
+                textManager.totalLines = newLines;
                 if (textManager.LinesCount == 0)
                     textManager.AddLine();
 
@@ -590,15 +598,7 @@ namespace TextControlBoxNS.Core.Text
             }
 
             selectionManager.ClearSelection();
-            if (!selectionManager.HasSelection &&
-                cursorManager.LineNumber == textRenderer.NumberOfRenderedLines + textRenderer.NumberOfStartLine)
-            {
-                scrollManager.ScrollOneLineDown();
-            }
-            else
-            {
-                scrollManager.UpdateScrollToShowCursor(false);
-            }
+            scrollManager.UpdateScrollToShowCursor(false);
 
             eventsManager.CallTextChanged();
             canvasUpdateManager.UpdateAll();
@@ -813,8 +813,8 @@ namespace TextControlBoxNS.Core.Text
                 selectionManager.ClampToDocument();
             }, line, 1, 2);
 
-            if (textRenderer.OutOfRenderedArea(line))
-                scrollManager.ScrollBottomIntoView(false);
+            //the cursor moved down with its line
+            scrollManager.UpdateScrollToShowCursor(false);
 
             eventsManager.CallTextChanged();
             canvasUpdateManager.UpdateAll();

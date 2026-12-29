@@ -387,22 +387,17 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         {
             if (!IsReadOnly && (key == VirtualKey.Down || key == VirtualKey.Up))
             {
-                moveLineManager.Move(key == VirtualKey.Down ? LineMoveDirection.Down : LineMoveDirection.Up);
+                bool moved = moveLineManager.Move(key == VirtualKey.Down ? LineMoveDirection.Down : LineMoveDirection.Up);
                 //the two lines swapped their content and with it their wrapped row counts
                 textRenderer.MarkLineWrapDirty(cursorManager.LineNumber - 1);
                 textRenderer.MarkLineWrapDirty(cursorManager.LineNumber);
                 textRenderer.MarkLineWrapDirty(cursorManager.LineNumber + 1);
 
-                if (textRenderer.OutOfRenderedArea(cursorManager.LineNumber))
-                {
-                    if (key == VirtualKey.Down)
-                        ScrollOneLineDown(false);
-                    else if (key == VirtualKey.Up)
-                        ScrollOneLineUp(false);
-                }
-
                 selectionManager.ClearSelection();
+                scrollManager.UpdateScrollToShowCursor(false);
                 canvasUpdateManager.UpdateAll();
+                if (moved)
+                    eventsManager.CallTextChanged();
                 return true;
             }
         }
@@ -1001,8 +996,10 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
             if (textManager.LinesCount == 0)
                 textManager.AddLine();
 
-            //the text can be changed partly without a matching undo item, older items would then replace wrong lines
-            undoRedo.ClearAll();
+            //the text can be changed partly without a matching undo item, older items would then replace wrong lines.
+            //An exception from an event handler of the host happens after the edit was recorded, the history is still valid.
+            if (!eventsManager.IsHostException(ex))
+                undoRedo.ClearAll();
 
             selectionManager.IsSelecting = false;
             selectionManager.ClampToDocument();
@@ -1366,14 +1363,8 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         if (IsReadOnly)
             return;
 
-        if (selectionManager.HasSelection)
-        {
-            textActionManager.DeleteSelection();
-        }
-        else
-        {
-            textActionManager.DeleteText();
-        }
+        //handles the selection too and raises TextChanged in both cases
+        textActionManager.DeleteText();
         canvasUpdateManager.UpdateAll();
     }
 
@@ -1785,7 +1776,28 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         set { cursorManager.LineNumber = value.LineNumber; cursorManager.CharacterPosition = value.CharacterPosition; canvasUpdateManager.UpdateCursor(); }
     }
 
-    public new FontFamily FontFamily { get => textManager._FontFamily; set { textManager._FontFamily = value; textRenderer.NeedsTextFormatUpdate = true; canvasUpdateManager.UpdateAll(); } }
+    public new FontFamily FontFamily { get => textManager._FontFamily; set { textManager._FontFamily = value; ApplyFontChange(); } }
+
+    //Everything measured with the old font is outdated: text layout, wrapped rows, longest line and line numbers
+    private void ApplyFontChange()
+    {
+        int topLine = textRenderer.NumberOfStartLine;
+        bool isScrolled = scrollManager.OffsetSource.VerticalOffset > 0 && topLine < textManager.LinesCount;
+
+        textRenderer.NeedsTextFormatUpdate = true;
+        textRenderer.NeedsUpdateTextLayout = true;
+        textRenderer.OldRenderedText = null;
+        textRenderer.InvalidateWrapMetrics();
+        longestLineManager.needsRecalculation = true;
+        zoomManager.ZoomNeedsRecalculateLongestLine = true;
+        lineNumberRenderer.NeedsUpdateLineNumbers();
+        lineNumberRenderer.CreateLineNumberTextFormat();
+
+        if (isScrolled)
+            scrollManager.ScrollLineToTop(topLine);
+
+        canvasUpdateManager.UpdateAll();
+    }
 
     /// <summary>When true, long lines wrap at the control width instead of scrolling horizontally. Toggling
     /// rebuilds the text format (with the new wrapping mode) and the wrap metrics, and resets horizontal
@@ -1830,7 +1842,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         }
     }
 
-    public new int FontSize { get => textManager._FontSize; set { textManager._FontSize = value; zoomManager.UpdateZoom(); } }
+    public new int FontSize { get => textManager._FontSize; set { textManager._FontSize = value; zoomManager.UpdateZoom(); ApplyFontChange(); } }
 
     public float RenderedFontSize => zoomManager.ZoomedFontSize;
 
