@@ -110,7 +110,6 @@ namespace TextControlBoxNS.Core.Text
             //Do the Undo
             coreTextbox.ChangeCursor(InputSystemCursorShape.Wait);
             var(cursor, selection) = undoRedo.Undo(stringManager);
-            eventsManager.CallTextChanged();
             coreTextbox.ChangeCursor(InputSystemCursorShape.IBeam);
 
             longestLineManager.needsRecalculation = true;
@@ -120,6 +119,9 @@ namespace TextControlBoxNS.Core.Text
 
             scrollManager.UpdateScrollToShowCursor(false);
             canvasUpdateManager.UpdateAll();
+
+            //last, a handler must not see the new text together with the old cursor and selection
+            eventsManager.CallTextChanged();
         }
         public void Redo()
         {
@@ -129,7 +131,6 @@ namespace TextControlBoxNS.Core.Text
             //Do the Redo
             coreTextbox.ChangeCursor(InputSystemCursorShape.Wait);
             var (cursor, selection) = undoRedo.Redo(stringManager);
-            eventsManager.CallTextChanged();
             coreTextbox.ChangeCursor(InputSystemCursorShape.IBeam);
 
             longestLineManager.needsRecalculation = true;
@@ -139,6 +140,9 @@ namespace TextControlBoxNS.Core.Text
 
             scrollManager.UpdateScrollToShowCursor(false);
             canvasUpdateManager.UpdateAll();
+
+            //last, a handler must not see the new text together with the old cursor and selection
+            eventsManager.CallTextChanged();
         }
 
         //Trys running the code and clears the memory if OutOfMemoryException gets thrown
@@ -180,21 +184,7 @@ namespace TextControlBoxNS.Core.Text
                     if (text == null || textManager._IsReadOnly || textManager.LinesCount == 0)
                         return;
 
-                    selectionManager.ClampToDocument();
-                    string cleaned = stringManager.CleanUpString(text);
-                    //only treat the clipboard as a line copy, if it still holds the line that was copied here
-                    bool isOwnLineCopy = _lineCopyText != null && string.Equals(cleaned, stringManager.CleanUpString(_lineCopyText), StringComparison.Ordinal);
-                    bool isLineCopy = !selectionManager.HasSelection &&
-                        (isOwnLineCopy || (cleaned.EndsWith(textManager.NewLineCharacter, StringComparison.Ordinal) && !cleaned.StartsWith(textManager.NewLineCharacter)));
-
-                    if (isLineCopy)
-                    {
-                        PasteLine(cleaned);
-                    }
-                    else
-                    {
-                        AddCharacter(cleaned);
-                    }
+                    PasteText(text, _lineCopyText);
                 }
             }
             catch (OutOfMemoryException)
@@ -213,18 +203,53 @@ namespace TextControlBoxNS.Core.Text
             }
         }
 
+        /// <param name="lineCopyText">The line that was last copied without a selection, null when there is none.</param>
+        internal void PasteText(string text, string lineCopyText)
+        {
+            selectionManager.ClampToDocument();
+            string cleaned = stringManager.CleanUpString(text);
+
+            //only treat the clipboard as a line copy, if it still holds the line that was copied here
+            if (!selectionManager.HasSelection && lineCopyText != null &&
+                string.Equals(cleaned, stringManager.CleanUpString(lineCopyText), StringComparison.Ordinal))
+            {
+                PasteLine(cleaned);
+                return;
+            }
+
+            //A line selected by triple click or its line number is copied with its line break, but replacing it keeps the
+            //line break in the document. Without this every paste would add an empty line.
+            if (selectionManager.WholeLineWithBreakSelected() && cleaned.EndsWith(textManager.NewLineCharacter, StringComparison.Ordinal))
+                cleaned = cleaned.Substring(0, cleaned.Length - textManager.NewLineCharacter.Length);
+
+            //an own undo step, a single pasted word looks like typed text
+            undoRedo.EndBatch();
+            AddCharacter(cleaned, autoPair: false);
+            undoRedo.EndBatch();
+        }
+
         private static bool TrySetClipboard(DataPackage dataPackage)
         {
             try
             {
                 Clipboard.SetContent(dataPackage);
-                return true;
             }
             catch (Exception ex) when (ex is not OutOfMemoryException) //the clipboard can be locked by another application
             {
                 Debug.WriteLine("Clipboard exception: " + ex.Message);
                 return false;
             }
+
+            try
+            {
+                //otherwise the text is gone from the clipboard as soon as the app gets closed
+                Clipboard.Flush();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Debug.WriteLine("Clipboard flush exception: " + ex.Message);
+            }
+            return true;
         }
         public void PasteLine(string text)
         {
@@ -373,11 +398,15 @@ namespace TextControlBoxNS.Core.Text
                     return;
                 }
 
+                //Copy before anything is cleared: the lines can come from the Lines property (the list that gets cleared),
+                //and a source that throws while it is enumerated must not cost the current text
+                var newLines = new PooledList<string>(lines);
+
                 selectionManager.ClearSelection();
                 undoRedo.ClearAll();
 
                 textManager.ClearText();
-                textManager.totalLines = new Collections.Pooled.PooledList<string>(lines);
+                textManager.totalLines = newLines;
                 if (textManager.LinesCount == 0)
                     textManager.AddLine();
 
@@ -586,19 +615,13 @@ namespace TextControlBoxNS.Core.Text
             }
             else
             {
+                //does everything below already, a second TextChanged event would be raised for one edit
                 addNewLineTextAction.ReplaceSelectionWithNewLine();
+                return;
             }
 
             selectionManager.ClearSelection();
-            if (!selectionManager.HasSelection &&
-                cursorManager.LineNumber == textRenderer.NumberOfRenderedLines + textRenderer.NumberOfStartLine)
-            {
-                scrollManager.ScrollOneLineDown();
-            }
-            else
-            {
-                scrollManager.UpdateScrollToShowCursor(false);
-            }
+            scrollManager.UpdateScrollToShowCursor(false);
 
             eventsManager.CallTextChanged();
             canvasUpdateManager.UpdateAll();
@@ -633,7 +656,7 @@ namespace TextControlBoxNS.Core.Text
             canvasUpdateManager.UpdateCursor();
         }
 
-        public void AddCharacter(string text, bool ignoreSelection = false, bool ignoreIsReadOnly = false)
+        public void AddCharacter(string text, bool ignoreSelection = false, bool ignoreIsReadOnly = false, bool autoPair = true)
         {
             if (text == null)
                 return;
@@ -649,6 +672,9 @@ namespace TextControlBoxNS.Core.Text
                 selectionManager.ClearSelection();
 
             bool hasSelection = selectionManager.HasSelection;
+            //more lines than the one of the cursor change
+            if (hasSelection)
+                coreTextbox.textRenderer.InvalidateWrapMetrics();
             if (!hasSelection && text.Length == 0)
                 return;
 
@@ -656,7 +682,7 @@ namespace TextControlBoxNS.Core.Text
 
             if (!hasSelection && splittedTextLength == 1) //add single line text -> no selection
             {
-                addCharacterTextAction.HandleSingleCharacterWithoutSelection(text);
+                addCharacterTextAction.HandleSingleCharacterWithoutSelection(text, autoPair);
             }
             else if (!hasSelection && splittedTextLength > 1) //add multi line text -> no selection
             {
@@ -668,7 +694,7 @@ namespace TextControlBoxNS.Core.Text
             }
             else if (hasSelection) //add multiline text + selection
             {
-                addCharacterTextAction.HandleTextWithSelection(text, splittedTextLength);
+                addCharacterTextAction.HandleTextWithSelection(text, splittedTextLength, autoPair);
             }
 
             eventsManager.CallTextChanged();
@@ -809,12 +835,14 @@ namespace TextControlBoxNS.Core.Text
             undoRedo.RecordUndoAction(() =>
             {
                 textManager.InsertOrAdd(line, textManager.GetLineText(line));
-                cursorManager.LineNumber += 1;
+                //the text of the cursor only moves down, when the copy is inserted above it
+                if (cursorManager.LineNumber >= line)
+                    cursorManager.LineNumber += 1;
                 selectionManager.ClampToDocument();
             }, line, 1, 2);
 
-            if (textRenderer.OutOfRenderedArea(line))
-                scrollManager.ScrollBottomIntoView(false);
+            //the cursor moved down with its line
+            scrollManager.UpdateScrollToShowCursor(false);
 
             eventsManager.CallTextChanged();
             canvasUpdateManager.UpdateAll();

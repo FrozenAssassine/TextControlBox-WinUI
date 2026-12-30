@@ -445,16 +445,11 @@ public class ProductionStabilityTests
     {
         var core = TestHelper.MakeCoreTextbox(addNewLines: 0);
         string giantLine = new string('a', TextControlBoxNS.Core.Renderer.SyntaxHighlightingRenderer.MaxHighlightTextLength + 100);
-        var sliceResult = new TextControlBoxNS.Models.LineSliceResult(giantLine, new string[] { giantLine });
+        var language = TextControlBoxNS.TextControlBox.GetSyntaxHighlightingFromID(SyntaxHighlightID.CSharp);
+        language.CompileAllRegex();
 
-        // Should exit immediately due to MaxHighlightTextLength without throwing
-        TextControlBoxNS.Core.Renderer.SyntaxHighlightingRenderer.UpdateSyntaxHighlighting(
-            sliceResult,
-            "\n",
-            null,
-            Microsoft.UI.Xaml.ApplicationTheme.Dark,
-            null,
-            true);
+        TextControlBoxNS.Core.Renderer.SyntaxHighlightingRenderer.ComputeHighlightRunsInColumns(language, new[] { giantLine }, "\n", false, 0, 500);
+        core.textRenderer.UpdateSyntaxHighlighting(core.canvasText, new TextControlBoxNS.Models.LineSliceResult(giantLine, new string[] { giantLine }));
     }
 
     [UITestMethod]

@@ -121,7 +121,7 @@ public class FinalReviewTests
         var hover1 = PointAtCharacter(core, 0, 6);
         var hover2 = PointAtCharacter(core, 1, 4);
 
-        core.pointerActionsManager.PointerPressedAction(core, press, leftButtonPressed: true, rightButtonPressed: false);
+        core.pointerActionsManager.PointerPressedAction(core, press, leftButtonPressed: true, rightButtonPressed: false, shiftPressed: false);
         core.pointerActionsManager.HandleTouchCanceled();
 
         core.pointerActionsManager.PointerMovedAction(hover1);
@@ -140,7 +140,7 @@ public class FinalReviewTests
         var drag = PointAtCharacter(core, 0, 6);
         var hover = PointAtCharacter(core, 1, 4);
 
-        core.pointerActionsManager.PointerPressedAction(core, press, leftButtonPressed: true, rightButtonPressed: false);
+        core.pointerActionsManager.PointerPressedAction(core, press, leftButtonPressed: true, rightButtonPressed: false, shiftPressed: false);
         core.pointerActionsManager.PointerMovedAction(drag);
         core.pointerActionsManager.PointerMovedAction(drag);
         Assert.IsTrue(core.selectionManager.HasSelection);
@@ -274,7 +274,7 @@ public class FinalReviewTests
     {
         var core = MakeCore("hello world\nsecond line\nthird line");
         var click = PointAtCharacter(core, 0, 2);
-        core.pointerActionsManager.PointerPressedAction(core, click, leftButtonPressed: true, rightButtonPressed: false);
+        core.pointerActionsManager.PointerPressedAction(core, click, leftButtonPressed: true, rightButtonPressed: false, shiftPressed: false);
         core.pointerActionsManager.PointerReleasedAction(click);
 
         core.HandleKeyDown(Windows.System.VirtualKey.Down);

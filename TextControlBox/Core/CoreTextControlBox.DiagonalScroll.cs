@@ -239,6 +239,9 @@ internal sealed partial class CoreTextControlBox : IInteractionTrackerOwner
     public void InteractingStateEntered(InteractionTracker sender, InteractionTrackerInteractingStateEnteredArgs args)
     {
         _scrollTrackerInteracting = true;
+        //the zoom anchor would hold the view at its line during the whole swipe
+        zoomManager?.ResetZoomAnchors();
+        scrollManager?.CancelSmoothScroll();
     }
 
     public void IdleStateEntered(InteractionTracker sender, InteractionTrackerIdleStateEnteredArgs args)

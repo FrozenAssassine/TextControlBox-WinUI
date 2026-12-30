@@ -45,7 +45,7 @@ namespace TextControlBoxNS.Extensions
         public static bool Contains(this string text, SearchParameter parameter)
         {
             if (parameter.WholeWord)
-                return Regex.IsMatch(text, parameter.SearchExpression, RegexOptions.Compiled);
+                return parameter.Regex.IsMatch(text);
 
             if (parameter.MatchCase)
                 return text.Contains(parameter.Word, StringComparison.Ordinal);

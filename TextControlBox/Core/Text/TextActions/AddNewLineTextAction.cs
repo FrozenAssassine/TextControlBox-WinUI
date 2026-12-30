@@ -1,3 +1,4 @@
+using System;
 using TextControlBoxNS.Core.Selection;
 using TextControlBoxNS.Extensions;
 
@@ -89,6 +90,11 @@ internal class AddNewLineTextAction
             indentation = indentationLevel > 0
                 ? autoIndentionManager.RepeatIndentionString(indentationLevel)
                 : string.Empty;
+
+            //an indentation that is no multiple of the tab width (aligned text, " * " in a comment) is kept as it is
+            string leadingWhitespace = currentLineText.Substring(0, currentLineText.Length - currentLineText.AsSpan().TrimStart(" \t").Length);
+            if (!leadingWhitespace.Contains('\t') && leadingWhitespace.Length % autoIndentionManager.IndentionWidth != 0)
+                indentation = leadingWhitespace;
         }
 
         undoRedo.RecordUndoAction(() =>

@@ -1089,6 +1089,8 @@ internal class PointerActionsManager
                 coreTextbox._isTouchScrolling = true;
                 _lastTouchPoint = position;
                 _lastTouchTimestamp = Environment.TickCount64;
+                coreTextbox.zoomManager?.ResetZoomAnchors();
+                scrollManager?.CancelSmoothScroll();
             }
         }
 

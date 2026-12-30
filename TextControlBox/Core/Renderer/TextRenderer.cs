@@ -130,10 +130,13 @@ internal class TextRenderer
     }
     public float GetSelectionTopMargin()
     {
-        if (!IsWordWrapEnabled || IsVirtualizedWrappedLine)
-            return TopInset - VerticalSubLineOffset;
-        return TopInset - (WrappedStartRowOffset * SingleLineHeight) - VerticalSubLineOffset;
+        return TopInset - (LayoutStartRowOffset * SingleLineHeight) - VerticalSubLineOffset;
     }
+
+    /// <summary>Rows of the drawn layout above the viewport. A virtualized line at the top is drawn from its own row
+    /// slice, but a normal wrapped line at the top is always laid out completely, even with a virtualized one below it.</summary>
+    internal int LayoutStartRowOffset
+        => !IsWordWrapEnabled || (IsVirtualizedWrappedLine && (VirtualizedLineIndex < 0 || VirtualizedLineIndex == NumberOfStartLine)) ? 0 : WrappedStartRowOffset;
     public float HorizontalOffset => (float)-scrollManager.HorizontalScroll + HorizontalSlicePixelOffset;
     public int NumberOfStartLine = 0;
     public int NumberOfRenderedLines = 0;
@@ -169,6 +172,7 @@ internal class TextRenderer
     // and record enough offsets to map document positions in and out of that sliced layout for the caret,
     // click hit-testing and selection.
     internal const int HorizontalVirtualizationThreshold = 50_000;
+    internal const int HorizontalVirtualizationTotalThreshold = 200_000;
     /// <summary>First document column kept by the current horizontal slice window.</summary>
     public int HorizontalSliceStart { get; private set; }
     /// <summary>Width (in chars) of the horizontal slice window; 0 when not sliced.</summary>
@@ -383,8 +387,8 @@ internal class TextRenderer
     // multi-megabyte line would otherwise create a giant measurement layout).
     private const int LongLineRowEstimateThreshold = 20_000;
     // Above this line count, whole-document measurement delegates to row-count estimation
-    // to avoid UI freezes during window resizing on huge files (e.g. 2 million lines).
-    private const int LargeDocumentWrapEstimateThreshold = 10_000;
+    // to avoid UI freezes during window resizing (a wrapping line takes about 0.03ms to measure).
+    private const int LargeDocumentWrapEstimateThreshold = 2_000;
     // Lines whose row count is only estimated (large documents). They are measured exactly once they get visible,
     // see EnsureExactWrapRows, because line numbers, caret and selection are placed with these counts.
     private bool[] _estimatedWrapRows = Array.Empty<bool>();
@@ -404,6 +408,8 @@ internal class TextRenderer
     /// <summary>Estimated characters per wrapped row for the virtualized line.</summary>
     public int VirtualizedLineCharsPerRow { get; internal set; }
     private int _virtualizedSliceTextLength = 0;
+    // Rows of a second virtualized line that begins below the first one and ends the frame, 0 when there is none
+    private int _trailingVirtualizedRows = 0;
     private const int VirtualizedWrappedLinePaddingRows = 2;
 
 
@@ -475,10 +481,93 @@ internal class TextRenderer
         invisibleCharactersRenderer.CheckDispose();
     }
 
-    //Check whether the current line is outside the bounds of the visible area
+    //Check whether the line is outside the bounds of the visible area. NumberOfRenderedLines can not be used here,
+    //it contains buffer lines that are drawn below the viewport.
     public bool OutOfRenderedArea(int line)
     {
-        return line < NumberOfStartLine || line >= NumberOfStartLine + NumberOfRenderedLines;
+        float lineHeight = Math.Max(1, SingleLineHeight);
+        if (IsWordWrapEnabled)
+            EnsureWrapMetrics(coreTextbox.canvasText);
+
+        double offset = scrollManager.OffsetSource.VerticalOffset;
+        double top = GetLineVisualStartRow(line) * (double)lineHeight;
+        double bottom = top + GetRenderedVisualRowCount(line, 1) * (double)lineHeight;
+        return bottom < offset + lineHeight - 0.5 || top + lineHeight > offset + VisibleTextHeight + 0.5;
+    }
+
+    /// <summary>Height of the text area, with fallbacks for a control that was not laid out yet.</summary>
+    internal float ViewportHeight
+    {
+        get
+        {
+            if (coreTextbox?.canvasText != null && coreTextbox.canvasText.ActualHeight > 10)
+                return (float)coreTextbox.canvasText.ActualHeight;
+            if (coreTextbox != null && coreTextbox.ActualHeight > 10)
+                return (float)coreTextbox.ActualHeight;
+            return scrollGrid != null && scrollGrid.ActualHeight > 10 ? (float)scrollGrid.ActualHeight : 600f;
+        }
+    }
+
+    /// <summary>The part of the viewport that rows are placed in, the first one starts at <see cref="TopInset"/>.</summary>
+    internal float VisibleTextHeight => Math.Max(SingleLineHeight, ViewportHeight - TopInset);
+
+    /// <summary>Number of rows that fit completely into the viewport. Scrolling and paging have to use this one,
+    /// <see cref="NumberOfRenderedLines"/> also counts the buffer lines below the viewport.</summary>
+    internal int FullyVisibleRows => Math.Max(1, (int)(VisibleTextHeight / Math.Max(1, SingleLineHeight)));
+
+    /// <summary>Scroll range for the current text, in scrollbar units.</summary>
+    internal double GetVerticalScrollMaximum()
+    {
+        int rows = IsWordWrapEnabled ? wrapMetrics.TotalVisualRows + WrappedBottomBufferRows : textManager.LinesCount + 1;
+        return Math.Max(0, (rows * (double)SingleLineHeight - ViewportHeight) / scrollManager.DefaultVerticalScrollSensitivity);
+    }
+
+    /// <summary>Visual row of a document position, independent of what is currently drawn.</summary>
+    internal int GetVisualRowOfPosition(CanvasControl canvasText, int lineIndex, int characterPosition)
+    {
+        if (!IsWordWrapEnabled)
+            return lineIndex;
+
+        EnsureWrapMetrics(canvasText);
+        int startRow = GetLineVisualStartRow(lineIndex);
+        characterPosition = Math.Clamp(characterPosition, 0, textManager.GetLineLength(lineIndex));
+        if (ShouldVirtualizeWrappedLine(lineIndex))
+            return startRow + characterPosition / Math.Max(1, EstimateWrappedCharsPerRow(canvasText));
+
+        CanvasTextLayout layout = GetOrCreateWrappedLineLayout(canvasText, lineIndex);
+        if (layout == null)
+            return startRow;
+
+        float baseRowY = layout.GetCaretPosition(0, false).Y;
+        var caret = GetWrappedCaretPosition(layout, characterPosition, false);
+        return startRow + Math.Max(0, (int)Math.Round((caret.Y - baseRowY) / Math.Max(1, SingleLineHeight)));
+    }
+
+    /// <summary>Large documents start with estimated row counts. Measures the lines that can be on screen together
+    /// with <paramref name="lineIndex"/>, so a scroll target calculated from them is exact.</summary>
+    internal void EnsureExactWrapRowsAround(CanvasControl canvasText, int lineIndex)
+    {
+        if (!IsWordWrapEnabled)
+            return;
+
+        EnsureWrapMetrics(canvasText);
+        int rows = FullyVisibleRows;
+        int last = Math.Min(textManager.LinesCount - 1, lineIndex + rows);
+        for (int i = Math.Max(0, lineIndex - rows); i <= last; i++)
+            EnsureExactWrapRows(canvasText, i, 1);
+    }
+
+    /// <summary>Measures estimated lines from the first visible one on. Lines above stay as they are, so the view does not move.</summary>
+    internal void EnsureExactVisibleWrapRows(CanvasControl canvasText)
+    {
+        if (!IsWordWrapEnabled)
+            return;
+
+        EnsureWrapMetrics(canvasText);
+        int row = GetStartVisualRowFromScroll();
+        int line = GetDocumentLineFromVisualRow(row);
+        int rowsIntoLine = Math.Max(0, row - GetLineVisualStartRow(line));
+        EnsureExactWrapRows(canvasText, line, GetVisibleVisualRowCount(canvasText, 2) + rowsIntoLine);
     }
 
     public void UpdateCurrentLineTextLayout(CanvasControl canvasText)
@@ -496,6 +585,7 @@ internal class TextRenderer
         float wrapWidth = GetWrapWidth(canvasText);
         string currentLineText = textManager.GetLineText(cursorManager.LineNumber);
         bool shouldVirtualize = ShouldVirtualizeWrappedLine(cursorManager.LineNumber);
+        (int sliceStartChar, int sliceRows) = shouldVirtualize ? GetVirtualizedRowSlice(canvasText, cursorManager.LineNumber) : (0, 0);
 
         // Check if current cached layout is still valid
         if (CurrentLineTextLayout != null &&
@@ -505,7 +595,7 @@ internal class TextRenderer
             _currentLineLayoutIsWrapped == IsWordWrapEnabled &&
             _currentLineLayoutText == currentLineText &&
             (!IsWordWrapEnabled || Math.Abs(_currentLineLayoutWrapWidth - wrapWidth) < 0.5f) &&
-            (!shouldVirtualize || (_currentLineLayoutSliceStart == VirtualizedLineSliceStart && _currentLineLayoutSliceLength == VirtualizedWrappedRowsToRender)) &&
+            (!shouldVirtualize || (_currentLineLayoutSliceStart == sliceStartChar && _currentLineLayoutSliceLength == sliceRows)) &&
             (IsWordWrapEnabled || (!IsHorizontallyVirtualized && _currentLineLayoutSliceStart == -1) ||
              (IsHorizontallyVirtualized && _currentLineLayoutSliceStart == HorizontalSliceStart && _currentLineLayoutSliceLength == HorizontalSliceLength)))
         {
@@ -516,29 +606,29 @@ internal class TextRenderer
         if (shouldVirtualize)
         {
             InvalidateCurrentLineLayout();
-            int vLine = VirtualizedLineIndex >= 0 ? VirtualizedLineIndex : NumberOfStartLine;
-            bool canReuseRenderedText = !_renderedTextDirty
-                && IsVirtualizedWrappedLine
-                && cursorManager.LineNumber == vLine
-                && cursorManager.LineNumber == NumberOfStartLine
-                && !string.IsNullOrEmpty(RenderedText);
+            //Only the first visible line can start at the scrolled row. For every other line the state of the drawn
+            //frame has to stay as it is, otherwise the text and the selection are mapped to the wrong line.
+            if (cursorManager.LineNumber == NumberOfStartLine && (_renderedTextDirty || !IsVirtualizedWrappedLine))
+            {
+                BuildVirtualizedWrappedLineRenderData(canvasText, cursorManager.LineNumber);
+                (sliceStartChar, sliceRows) = GetVirtualizedRowSlice(canvasText, cursorManager.LineNumber);
+            }
 
-            LineSliceResult virtualizedText = canReuseRenderedText
-                ? new LineSliceResult(RenderedText, ReadOnlySpan<string>.Empty)
-                : BuildVirtualizedWrappedLineRenderData(canvasText, cursorManager.LineNumber);
+            var sliceBuilder = new StringBuilder();
+            AppendRowSlice(sliceBuilder, currentLineText, EstimateWrappedCharsPerRow(canvasText), sliceStartChar, sliceRows);
 
             CurrentLineTextLayout = textLayoutManager.CreateTextLayout(
                 canvasText,
                 TextFormat,
-                virtualizedText.Text,
+                sliceBuilder.ToString(),
                 GetWrapWidth(canvasText),
-                (float)Math.Max(canvasText.Size.Height, (VirtualizedWrappedRowsToRender + 1) * Math.Max(1, SingleLineHeight)));
+                (float)Math.Max(canvasText.Size.Height, (sliceRows + 1) * Math.Max(1, SingleLineHeight)));
             _currentLineLayoutLineIndex = cursorManager.LineNumber;
             _currentLineLayoutText = currentLineText;
             _currentLineLayoutWrapWidth = wrapWidth;
             _currentLineLayoutIsWrapped = true;
-            _currentLineLayoutSliceStart = VirtualizedLineSliceStart;
-            _currentLineLayoutSliceLength = VirtualizedWrappedRowsToRender;
+            _currentLineLayoutSliceStart = sliceStartChar;
+            _currentLineLayoutSliceLength = sliceRows;
             return;
         }
 
@@ -600,6 +690,30 @@ internal class TextRenderer
         _currentLineLayoutSliceLength = sliceLenVal;
     }
 
+    private bool IsVirtualizedFrameLine(int lineIndex)
+        => IsVirtualizedWrappedLine && lineIndex == (VirtualizedLineIndex >= 0 ? VirtualizedLineIndex : NumberOfStartLine);
+
+    /// <summary>First character and number of rows that the layout of a virtualized line contains.</summary>
+    private (int startChar, int rows) GetVirtualizedRowSlice(CanvasControl canvasText, int lineIndex)
+    {
+        if (IsVirtualizedFrameLine(lineIndex))
+            return (VirtualizedLineSliceStart, VirtualizedWrappedRowsToRender);
+        return (0, _trailingVirtualizedRows > 0 ? _trailingVirtualizedRows : GetVisibleVisualRowCount(canvasText, VirtualizedWrappedLinePaddingRows));
+    }
+
+    /// <summary>Appends rows of a very long line on the estimated char-per-row grid. Returns the number of rows.</summary>
+    private int AppendRowSlice(StringBuilder builder, string lineText, int charsPerRow, int startChar, int maxRows)
+    {
+        int rows = 0;
+        for (int offset = startChar; rows < maxRows && offset < lineText.Length; offset += charsPerRow, rows++)
+        {
+            if (rows > 0)
+                builder.Append(textManager.NewLineCharacter);
+            builder.Append(lineText, offset, Math.Min(charsPerRow, lineText.Length - offset));
+        }
+        return Math.Max(1, rows);
+    }
+
     // ── Horizontal virtualization helpers ──────────────────────────────────────────────
 
     /// <summary>Rendered index (inside the current line's sliced layout) for a document column, clamped to
@@ -621,6 +735,14 @@ internal class TextRenderer
             int row = Math.Min(relative / VirtualizedLineCharsPerRow, Math.Max(0, VirtualizedWrappedRowsToRender - 1));
             return relative + row * textManager.NewLineCharacter.Length;
         }
+        if (ShouldVirtualizeWrappedLine(lineIndex))
+        {
+            int charsPerRow = EstimateWrappedCharsPerRow(coreTextbox.canvasText);
+            int rows = GetVirtualizedRowSlice(coreTextbox.canvasText, lineIndex).rows;
+            if (characterPosition > rows * charsPerRow)
+                return -1;
+            return characterPosition + Math.Min(characterPosition / charsPerRow, rows - 1) * textManager.NewLineCharacter.Length;
+        }
         if (IsHorizontallyVirtualized)
             return HorizontalSliceMath.RenderedIndexForColumn(characterPosition, HorizontalSliceStart, SlicedLineLength(lineIndex));
         return characterPosition;
@@ -639,6 +761,12 @@ internal class TextRenderer
             int column = Math.Clamp(renderedIndex % rowStride, 0, VirtualizedLineCharsPerRow);
             int characterPosition = VirtualizedLineSliceStart + row * VirtualizedLineCharsPerRow + column;
             return Math.Clamp(characterPosition, 0, maxLen);
+        }
+        if (ShouldVirtualizeWrappedLine(lineIndex))
+        {
+            int charsPerRow = EstimateWrappedCharsPerRow(coreTextbox.canvasText);
+            int rowStride = charsPerRow + textManager.NewLineCharacter.Length;
+            return Math.Clamp(renderedIndex / rowStride * charsPerRow + Math.Min(renderedIndex % rowStride, charsPerRow), 0, maxLen);
         }
         if (IsHorizontallyVirtualized)
             return Math.Clamp(renderedIndex + HorizontalSliceStart, 0, maxLen);
@@ -732,7 +860,10 @@ internal class TextRenderer
             {
                 offset += newlineLen + textManager.GetLineLength(i);
             }
-            offset += newlineLen + Math.Clamp(characterPosition, 0, textManager.GetLineLength(lineIndex));
+            int inLine = Math.Clamp(characterPosition, 0, textManager.GetLineLength(lineIndex));
+            if (_trailingVirtualizedRows > 0 && ShouldVirtualizeWrappedLine(lineIndex))
+                inLine += inLine / VirtualizedLineCharsPerRow * newlineLen;
+            offset += newlineLen + inLine;
             return Math.Clamp(offset, 0, renderedTextLen);
         }
     }
@@ -751,13 +882,15 @@ internal class TextRenderer
 
         int end = Math.Min(NumberOfStartLine + NumberOfRenderedLines, textManager.LinesCount);
         int maxLen = 0;
+        long totalLength = 0;
         for (int i = NumberOfStartLine; i < end; i++)
         {
             int len = textManager.GetLineLength(i);
+            totalLength += len;
             if (len > maxLen)
                 maxLen = len;
         }
-        if (maxLen <= HorizontalVirtualizationThreshold)
+        if (maxLen <= HorizontalVirtualizationThreshold && (totalLength <= HorizontalVirtualizationTotalThreshold || !VisibleLinesArePlain(end)))
             return false;
 
         float charWidth = CachedCharWidth;
@@ -775,6 +908,20 @@ internal class TextRenderer
         }
 
         (sliceStart, sliceLen, _hSliceVisibleStart, _hSliceVisibleEnd) = HorizontalSliceMath.ComputeWindow(visibleStartChar, visibleEndChar);
+        return true;
+    }
+
+    // Many long lines together are as expensive as a single very long one. The slice is placed by column, which is only
+    // exact for a monospace font without tabs and wide characters, so for a line below the limit that is required.
+    private bool VisibleLinesArePlain(int end)
+    {
+        if (MonospaceCharWidth <= 0)
+            return false;
+        for (int i = NumberOfStartLine; i < end; i++)
+        {
+            if (textManager.GetLineText(i).AsSpan().ContainsAnyExceptInRange(' ', '~'))
+                return false;
+        }
         return true;
     }
 
@@ -860,12 +1007,7 @@ internal class TextRenderer
 
         if (wrapMetricsDirty || !wrapMetrics.IsValidFor(textManager.LinesCount))
         {
-            int charsPerRow = EstimateWrappedCharsPerRow(canvasText);
-            bool isLargeDoc = textManager.LinesCount >= LargeDocumentWrapEstimateThreshold;
-
-            _estimatedWrapRows = new bool[textManager.LinesCount];
-            wrapMetrics.Rebuild(textManager.LinesCount, i => MeasureWrappedRowCount(canvasText, i, charsPerRow, isLargeDoc));
-            wrapMetricsDirty = false;
+            RebuildWrapMetrics(canvasText);
             dirtyWrapLines.Clear();
             ClearLineLayoutCache();
             InvalidateCurrentLineLayout();
@@ -880,16 +1022,67 @@ internal class TextRenderer
             bool patched = wrapMetrics.ApplyIncremental(
                 textManager.LinesCount, dirtyWrapLines, dirtyWrapLines.Count, IncrementalWrapRemeasureLimit,
                 i => MeasureWrappedRowCount(canvasText, i, charsPerRow, isLargeDoc));
-            if (!patched)
+            if (patched)
             {
-                _estimatedWrapRows = new bool[textManager.LinesCount];
-                wrapMetrics.Rebuild(textManager.LinesCount, i => MeasureWrappedRowCount(canvasText, i, charsPerRow, isLargeDoc));
-                wrapMetricsDirty = false;
+                foreach (int line in dirtyWrapLines)
+                {
+                    if (line < _measuredLines.Length && line < textManager.LinesCount)
+                        _measuredLines[line] = textManager.GetLineText(line);
+                }
+            }
+            else
+            {
+                RebuildWrapMetrics(canvasText);
                 ClearLineLayoutCache();
                 InvalidateCurrentLineLayout();
             }
             dirtyWrapLines.Clear();
         }
+    }
+
+    // The lines the current row counts belong to, and what they were measured with. An edit leaves all other lines as the
+    // same string objects, so a rebuild after an inserted or removed line only has to measure the lines that changed.
+    private string[] _measuredLines = Array.Empty<string>();
+    private (CanvasTextFormat format, float wrapWidth, int charsPerRow) _measuredWith;
+
+    private void RebuildWrapMetrics(CanvasControl canvasText)
+    {
+        int lineCount = textManager.LinesCount;
+        int charsPerRow = EstimateWrappedCharsPerRow(canvasText);
+        bool isLargeDoc = lineCount >= LargeDocumentWrapEstimateThreshold;
+
+        var measureWith = (TextFormat, cachedWrapWidth, charsPerRow);
+        string[] oldLines = _measuredWith == measureWith && wrapMetrics.IsValidFor(_measuredLines.Length) ? _measuredLines : Array.Empty<string>();
+        bool[] oldEstimated = _estimatedWrapRows;
+        var oldRows = new int[oldLines.Length];
+        for (int i = 0; i < oldRows.Length; i++)
+            oldRows[i] = wrapMetrics.GetRowCount(i);
+
+        string[] newLines = textManager.totalLines.Span.ToArray();
+        int sameAtStart = 0;
+        int maxSame = Math.Min(oldLines.Length, newLines.Length);
+        while (sameAtStart < maxSame && ReferenceEquals(oldLines[sameAtStart], newLines[sameAtStart]))
+            sameAtStart++;
+        int moved = newLines.Length - oldLines.Length;
+        int sameAtEnd = 0;
+        while (sameAtEnd < maxSame - sameAtStart && ReferenceEquals(oldLines[^(sameAtEnd + 1)], newLines[^(sameAtEnd + 1)]))
+            sameAtEnd++;
+
+        _estimatedWrapRows = new bool[lineCount];
+        wrapMetrics.Rebuild(lineCount, i =>
+        {
+            int old = i < newLines.Length - sameAtEnd ? i : i - moved;
+            if (old < oldLines.Length && ReferenceEquals(oldLines[old], newLines[i]))
+            {
+                _estimatedWrapRows[i] = old < oldEstimated.Length && oldEstimated[old];
+                return oldRows[old];
+            }
+            return MeasureWrappedRowCount(canvasText, i, charsPerRow, isLargeDoc);
+        });
+
+        _measuredLines = newLines;
+        _measuredWith = measureWith;
+        wrapMetricsDirty = false;
     }
 
     private static bool MayContainWideOrSpecialCharacters(string text)
@@ -1081,6 +1274,7 @@ internal class TextRenderer
         VirtualizedLineCharsPerRow = 0;
         VirtualizedLineIndex = -1;
         _virtualizedSliceTextLength = 0;
+        _trailingVirtualizedRows = 0;
     }
 
     internal bool ShouldVirtualizeWrappedLine(int lineIndex)
@@ -1122,24 +1316,8 @@ internal class TextRenderer
         string virtualLineText = textManager.GetLineText(virtualLineIndex);
         int charsPerRow = EstimateWrappedCharsPerRow(canvasText);
         int totalVirtualRows = Math.Max(1, (int)Math.Ceiling(virtualLineText.Length / (double)charsPerRow));
-        int remainingVisibleRows = Math.Max(1, GetVisibleVisualRowCount(canvasText, VirtualizedWrappedLinePaddingRows) - rowsRenderedSoFar);
-        int rowsToRender = Math.Min(totalVirtualRows, remainingVisibleRows);
-
-        int offset = 0;
-        int rowsRendered = 0;
-        while (rowsRendered < rowsToRender && offset < virtualLineText.Length)
-        {
-            if (rowsRendered > 0)
-                builder.Append(textManager.NewLineCharacter);
-
-            int length = Math.Min(charsPerRow, virtualLineText.Length - offset);
-            builder.Append(virtualLineText, offset, length);
-            offset += length;
-            rowsRendered++;
-        }
-
-        if (rowsRendered == 0)
-            rowsRendered = 1;
+        int remainingVisibleRows = Math.Max(1, GetVisibleVisualRowCount(canvasText, VirtualizedWrappedLinePaddingRows) + WrappedStartRowOffset - rowsRenderedSoFar);
+        int rowsRendered = AppendRowSlice(builder, virtualLineText, charsPerRow, 0, Math.Min(totalVirtualRows, remainingVisibleRows));
 
         IsVirtualizedWrappedLine = true;
         VirtualizedLineIndex = virtualLineIndex;
@@ -1177,29 +1355,23 @@ internal class TextRenderer
         int newlineLength = textManager.NewLineCharacter.Length;
 
         var builder = new StringBuilder(Math.Min(lineText.Length - sliceStart, rowsToRender * (charsPerRow + newlineLength)));
-        int offset = sliceStart;
-        int rowsRendered = 0;
-        while (rowsRendered < rowsToRender && offset < lineText.Length)
-        {
-            if (rowsRendered > 0)
-                builder.Append(textManager.NewLineCharacter);
-
-            int length = Math.Min(charsPerRow, lineText.Length - offset);
-            builder.Append(lineText, offset, length);
-            offset += length;
-            rowsRendered++;
-        }
-
-        if (rowsRendered == 0)
-            rowsRendered = 1;
-
-        int virtualizedRows = rowsRendered;
+        int virtualizedRows = AppendRowSlice(builder, lineText, charsPerRow, sliceStart, rowsToRender);
         _virtualizedSliceTextLength = builder.Length;
+        _trailingVirtualizedRows = 0;
+        int rowsSoFar = virtualizedRows;
 
         for (int i = lineIndex + 1; i < lineIndex + lineCount && i < textManager.LinesCount; i++)
         {
             builder.Append(textManager.NewLineCharacter);
+            if (ShouldVirtualizeWrappedLine(i))
+            {
+                //always the last line of the frame, only its rows on screen are needed
+                int visibleRows = Math.Max(1, GetVisibleVisualRowCount(canvasText, VirtualizedWrappedLinePaddingRows) - rowsSoFar);
+                _trailingVirtualizedRows = AppendRowSlice(builder, textManager.GetLineText(i), charsPerRow, 0, visibleRows);
+                break;
+            }
             builder.Append(textManager.GetLineText(i));
+            rowsSoFar += GetWrappedRowCount(i);
         }
 
         IsVirtualizedWrappedLine = true;
@@ -1487,11 +1659,7 @@ internal class TextRenderer
         if (IsWordWrapEnabled)
             return CalculateWrappedLinesToRender(coreTextbox.canvasText, singleLineHeight);
 
-        float viewportHeight = coreTextbox.canvasText != null && coreTextbox.canvasText.ActualHeight > 10
-            ? (float)coreTextbox.canvasText.ActualHeight
-            : (coreTextbox != null && coreTextbox.ActualHeight > 10
-                ? (float)coreTextbox.ActualHeight
-                : (scrollGrid != null && scrollGrid.ActualHeight > 10 ? (float)scrollGrid.ActualHeight : 600f));
+        float viewportHeight = ViewportHeight;
 
         //Measure text position and apply the value to the scrollbar
         scrollManager.verticalScrollBar.Maximum = Math.Max(0, ((textManager.LinesCount + 1) * singleLineHeight - viewportHeight) / scrollManager.DefaultVerticalScrollSensitivity);
@@ -1614,6 +1782,80 @@ internal class TextRenderer
         return (startLine, Math.Max(0, normalLinesToRender));
     }
 
+    // Set when there was too much to highlight and only the visible part has its colors. The range is in columns, or
+    // in rows of the layout with word wrap.
+    private bool _highlightIsPartial;
+    private double _highlightedFrom, _highlightedTo;
+    /// <summary>Colors of the current layout, which can not be read back from it.</summary>
+    internal List<SyntaxHighlightingRenderer.HighlightRun> AppliedHighlightRuns { get; private set; }
+
+    private (double from, double to) GetVisibleHighlightRange(CanvasControl canvasText)
+    {
+        if (IsWordWrapEnabled)
+            return (LayoutStartRowOffset, LayoutStartRowOffset + GetVisibleVisualRowCount(canvasText, 1));
+
+        double start = scrollManager.HorizontalScroll / CachedCharWidth;
+        return (start, start + GetWrapWidth(canvasText) / CachedCharWidth + 1);
+    }
+
+    private bool IsInsideHighlightedRange(CanvasControl canvasText)
+    {
+        var (from, to) = GetVisibleHighlightRange(canvasText);
+        return from >= _highlightedFrom && to <= _highlightedTo;
+    }
+
+    internal void UpdateSyntaxHighlighting(CanvasControl canvasText, LineSliceResult renderTextData)
+    {
+        _highlightIsPartial = false;
+        AppliedHighlightRuns = null;
+        var language = textManager._SyntaxHighlighting;
+        if (!coreTextbox.EnableSyntaxHighlighting || language == null || DrawnTextLayout == null || string.IsNullOrEmpty(RenderedText))
+            return;
+
+        bool isLight = designHelper._AppTheme == Microsoft.UI.Xaml.ApplicationTheme.Light;
+        string newLine = textManager.NewLineCharacter;
+
+        List<SyntaxHighlightingRenderer.HighlightRun> runs = null;
+        if (IsWordWrapEnabled || (!IsHorizontallyVirtualized && RenderedText.Length <= SyntaxHighlightingRenderer.MaxHighlightTextLength))
+        {
+            runs = SyntaxHighlightingRenderer.ComputeHighlightRuns(language, RenderedText, renderTextData.Lines, newLine, isLight, int.MaxValue);
+            if (runs.Count <= SyntaxHighlightingRenderer.MaxHighlightsPerFrame)
+            {
+                AppliedHighlightRuns = runs;
+                SyntaxHighlightingRenderer.ApplyHighlightRuns(DrawnTextLayout, runs);
+                return;
+            }
+        }
+
+        //Too much for a frame. Most of it is off screen then, so color what is visible and a bit around it.
+        var (from, to) = GetVisibleHighlightRange(canvasText);
+        double margin = Math.Max(10, (to - from) / 4);
+        _highlightIsPartial = true;
+        _highlightedFrom = Math.Floor(from - margin);
+        _highlightedTo = Math.Ceiling(to + margin);
+
+        if (IsWordWrapEnabled)
+        {
+            float rowHeight = Math.Max(1, SingleLineHeight);
+            DrawnTextLayout.HitTest(0, (float)((Math.Max(0, _highlightedFrom) + 0.5) * rowHeight), out var first);
+            DrawnTextLayout.HitTest(GetWrapWidth(canvasText), (float)((_highlightedTo + 0.5) * rowHeight), out var last);
+            runs = SyntaxHighlightingRenderer.ClipRuns(runs, first.CharacterIndex, last.CharacterIndex + last.CharacterCount);
+        }
+        else
+        {
+            bool monospace = MonospaceCharWidth > 0;
+            int columnStart = (int)Math.Max(0, _highlightedFrom);
+            //the narrow letters of a proportional font need less space than the measured "M"
+            int columnEnd = (int)(monospace ? _highlightedTo : _highlightedTo * 4);
+            int first = Math.Clamp(NumberOfStartLine, 0, textManager.LinesCount);
+            int count = Math.Clamp(NumberOfRenderedLines, 0, textManager.LinesCount - first);
+            runs = SyntaxHighlightingRenderer.ComputeHighlightRunsInColumns(language, textManager.totalLines.Span.Slice(first, count), newLine, isLight,
+                columnStart, columnEnd, IsHorizontallyVirtualized ? HorizontalSliceStart : 0, IsHorizontallyVirtualized ? HorizontalSliceLength : int.MaxValue, monospace);
+        }
+        AppliedHighlightRuns = runs;
+        SyntaxHighlightingRenderer.ApplyHighlightRuns(DrawnTextLayout, runs);
+    }
+
     public void Draw(CanvasControl canvasText, CanvasDrawEventArgs args)
     {
         //Create resources and layouts:
@@ -1678,8 +1920,7 @@ internal class TextRenderer
             HorizontalSliceStart = hSliceStart;
             HorizontalSliceLength = hSliceLen;
             IsHorizontallyVirtualized = true;
-            // Syntax highlighting is skipped for a sliced layout (its char offsets would shift), so pass an
-            // empty per-line span.
+            // The highlighting of a sliced layout is computed from the document lines, see UpdateSyntaxHighlighting.
             renderTextData = new LineSliceResult(RenderedText, ReadOnlySpan<string>.Empty);
         }
         else
@@ -1701,7 +1942,7 @@ internal class TextRenderer
 
         float drawTextOffsetX = IsWordWrapEnabled ? 0 : HorizontalOffset;
         float drawTextOffsetY = (IsWordWrapEnabled
-            ? (IsVirtualizedWrappedLine ? SingleLineHeight : SingleLineHeight - (WrappedStartRowOffset * SingleLineHeight))
+            ? SingleLineHeight - (LayoutStartRowOffset * SingleLineHeight)
             : SingleLineHeight) - textVerticalAdjustment - VerticalSubLineOffset;
         float searchHighlightOffsetY = GetSelectionTopMargin();
 
@@ -1724,6 +1965,9 @@ internal class TextRenderer
         //check rendering and calculation updates
         lineNumberRenderer.CheckGenerateLineNumberText();
 
+        if (_highlightIsPartial && !IsInsideHighlightedRange(canvasText))
+            NeedsUpdateTextLayout = true;
+
         using CanvasCommandList canvasCommandList = new CanvasCommandList(args.DrawingSession);
         if ((OldRenderedText != null && OldRenderedText.Length != RenderedText.Length)
             || !RenderedText.Equals(OldRenderedText, StringComparison.Ordinal)
@@ -1734,17 +1978,19 @@ internal class TextRenderer
             OldRenderedText = RenderedText;
 
             DrawnTextLayout = textLayoutManager.CreateTextResource(canvasText, DrawnTextLayout, TextFormat, RenderedText, layoutSize);
-            SyntaxHighlightingRenderer.UpdateSyntaxHighlighting(renderTextData, textManager.NewLineCharacter, DrawnTextLayout, designHelper._AppTheme, textManager._SyntaxHighlighting, coreTextbox.EnableSyntaxHighlighting);
+            UpdateSyntaxHighlighting(canvasText, renderTextData);
+
+            //part of the layout like the colors, so only needed when it was rebuilt
+            linkHighlightManager.links.Clear();
+            if (linkHighlightManager.HighlightLinks)
+            {
+                linkHighlightManager.FindLinks();
+                linkRenderer.HighlightLinks();
+            }
             if (IsVirtualizedWrappedLine && _currentLineLayoutLineIndex == NumberOfStartLine)
             {
                 InvalidateCurrentLineLayout();
             }
-        }
-
-        if (linkHighlightManager.HighlightLinks)
-        {
-            linkHighlightManager.FindAndComputeLinkPositions();
-            linkRenderer.HighlightLinks();
         }
 
         using (var ccls = canvasCommandList.CreateDrawingSession())
@@ -1758,7 +2004,7 @@ internal class TextRenderer
                     DrawnTextLayout,
                     RenderedText,
                     searchManager.MatchingSearchLines,
-                    searchManager.searchParameter.SearchExpression,
+                    searchManager.searchParameter.Regex,
                     drawTextOffsetX,
                     searchHighlightOffsetY,
                     designHelper._Design.SearchHighlightColor

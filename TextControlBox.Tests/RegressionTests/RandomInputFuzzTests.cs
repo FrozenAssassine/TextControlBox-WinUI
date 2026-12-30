@@ -77,7 +77,7 @@ public class RandomInputFuzzTests
         if (action < 90)
         {
             var point1 = RandomPoint(); var point2 = RandomPoint(); int clicks = random.Next(1, 4);
-            for (int i = 0; i < clicks; i++) core.pointerActionsManager.PointerPressedAction(core, point1, true, false);
+            for (int i = 0; i < clicks; i++) core.pointerActionsManager.PointerPressedAction(core, point1, true, false, false);
             bool move = random.Next(2) == 0;
             if (move) { core.selectionManager.IsSelecting = true; core.pointerActionsManager.PointerMovedAction(point2); }
             core.pointerActionsManager.PointerReleasedAction(point2);

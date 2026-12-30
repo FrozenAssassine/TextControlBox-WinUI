@@ -11,40 +11,40 @@ internal class TabsSpacesHelper
     public const int DefaultSpaces = 4;
     public const bool DefaultUseSpacesInsteadTabs = false;
 
-    // Compute Greatest Common Divisor
-    private static int GCD(int a, int b)
+    /// <summary>Finds the most frequent step by which the indentation grows from one line to the next. Steps of one
+    /// space are alignment (the " *" lines of a block comment) and never an indentation.</summary>
+    /// <param name="indents">Leading spaces of all lines that are not blank, in order. 0 for lines indented by tabs,
+    /// their depth in spaces is not known.</param>
+    private static int FindIndentStep(List<int> indents)
     {
-        while (b != 0)
+        var steps = new Dictionary<int, int>();
+        int previous = 0;
+        foreach (int indent in indents)
         {
-            int t = b;
-            b = a % b;
-            a = t;
+            int step = indent - previous;
+            if (step >= 2)
+                steps[step] = steps.GetValueOrDefault(step) + 1;
+            previous = indent;
         }
-        return a;
+
+        if (steps.Count == 0)
+            return DefaultSpaces;
+        return steps.OrderByDescending(x => x.Value).ThenBy(x => x.Key).First().Key;
     }
 
     private static int CountSpaces(PooledList<string> lines)
     {
-        if (lines.Count == 0)
-            return DefaultSpaces;
-
-        var spaceCounts = new List<int>();
+        var indents = new List<int>();
         foreach (var line in lines)
         {
             int count = 0;
-            foreach (char c in line)
-            {
-                if (c == ' ') count++;
-                else break;
-            }
-            if (count > 0) spaceCounts.Add(count);
+            while (count < line.Length && line[count] == ' ')
+                count++;
+
+            if (count < line.Length)
+                indents.Add(line[count] == '\t' ? 0 : count);
         }
-
-        if (spaceCounts.Count == 0)
-            return DefaultSpaces;
-
-        int spaces = spaceCounts.Aggregate(GCD);
-        return spaces < 2 ? DefaultSpaces : spaces;
+        return FindIndentStep(indents);
     }
 
     public static (bool spacesInsteadTabs, int spaces) DetectTabsSpaces(string text)
@@ -52,8 +52,9 @@ internal class TabsSpacesHelper
         if (text == null)
             return (DefaultUseSpacesInsteadTabs, DefaultSpaces);
 
-        List<int> spaceIndents = new();
-        List<int> tabIndents = new();
+        List<int> indents = new();
+        int spaceIndentedLines = 0;
+        int tabIndentedLines = 0;
 
         int currentSpaces = 0;
         int currentTabs = 0;
@@ -63,16 +64,6 @@ internal class TabsSpacesHelper
         {
             if (c == '\r' || c == '\n')
             {
-                if (atLineStart)
-                {
-                    currentSpaces = currentTabs = 0;
-                }
-                else
-                {
-                    if (currentSpaces > 0) spaceIndents.Add(currentSpaces);
-                    if (currentTabs > 0) tabIndents.Add(currentTabs);
-                }
-
                 currentSpaces = currentTabs = 0;
                 atLineStart = true;
                 continue;
@@ -83,42 +74,21 @@ internal class TabsSpacesHelper
                 if (c == ' ') { currentSpaces++; continue; }
                 if (c == '\t') { currentTabs++; continue; }
 
+                //first character of the text, the indentation of this line is complete
                 atLineStart = false;
+                if (currentSpaces > 0) spaceIndentedLines++;
+                if (currentTabs > 0) tabIndentedLines++;
+                indents.Add(currentTabs > 0 ? 0 : currentSpaces);
             }
         }
 
-        // Handle last line without newline
-        if (!atLineStart)
-        {
-            if (currentSpaces > 0) spaceIndents.Add(currentSpaces);
-            if (currentTabs > 0) tabIndents.Add(currentTabs);
-        }
-
         // Decide whether tabs or spaces dominate
-        bool useSpaces = spaceIndents.Count >= tabIndents.Count;
+        bool useSpaces = spaceIndentedLines >= tabIndentedLines;
 
         if (!useSpaces)
             return (false, 4); // your original behavior for tab-indent
 
-        // Compute indent step using GCD of differences
-        if (spaceIndents.Count == 0)
-            return (true, 4); // fallback
-
-        // Sort indents and calculate differences
-        var sorted = spaceIndents.Distinct().OrderBy(x => x).ToList();
-        if (sorted.Count == 1)
-            return (true, sorted[0]); // only one indent depth → assume it's the indent size
-
-        int gcd = 0;
-        for (int i = 1; i < sorted.Count; i++)
-        {
-            int diff = sorted[i] - sorted[i - 1];
-            if (diff > 0)
-                gcd = GCD(gcd, diff);
-        }
-
-        // Final indent size
-        return (true, gcd > 0 ? gcd : sorted[0]); // fallback to smallest leading indent
+        return (true, FindIndentStep(indents));
     }
 
     public static (bool spacesInsteadTabs, int spaces) DetectTabsSpaces(PooledList<string> lines)

@@ -19,7 +19,9 @@ namespace TextControlBoxNS.Core.Text
         private TabSpaceManager tabSpaceManager;
 
         public bool EnableCombineNextUndoItems = false;
-        private bool _isGroupingActions = false;
+        //groups can be nested, only the outermost one ends the undo step
+        private int _actionGroupDepth = 0;
+        private bool _isGroupingActions => _actionGroupDepth > 0;
 
         public bool UndoBatching { get; set; } = true;
         public TimeSpan BatchTimeout { get; set; } = TimeSpan.FromMilliseconds(1000);
@@ -32,6 +34,7 @@ namespace TextControlBoxNS.Core.Text
             set
             {
                 _UndoRedoEnabled = value;
+                _actionGroupDepth = 0;
 
                 //clear the items, since change on the text, while undo redo disabled
                 //break the text. They depend on eachother.
@@ -65,7 +68,7 @@ namespace TextControlBoxNS.Core.Text
             if (!UndoRedoEnabled)
                 return;
 
-            _isGroupingActions = true;
+            _actionGroupDepth++;
         }
 
         public void EndActionGroup()
@@ -74,7 +77,10 @@ namespace TextControlBoxNS.Core.Text
             if (!UndoRedoEnabled)
                 return;
 
-            _isGroupingActions = false;
+            if (_actionGroupDepth > 0)
+                _actionGroupDepth--;
+            if (_actionGroupDepth > 0)
+                return;
 
             if (UndoStack.Count > 0)
             {
@@ -424,7 +430,7 @@ namespace TextControlBoxNS.Core.Text
 
             CursorPosition finalCursor = null;
             TextSelection finalSelection = null;
-            List<TabSpaceUndoData> tabSpaceData = null;
+            TabSpaceUndoData tabSpaceData = null;
 
             bool isFirstItem = true;
             while (UndoStack.Count > 0 && (isFirstItem || UndoStack.Peek().HandleNextItemToo))
@@ -484,16 +490,14 @@ namespace TextControlBoxNS.Core.Text
                     finalSelection = item.SelectionBefore;
 
                 if (item.AdditionalData is TabSpaceUndoData tsud)
-                    (tabSpaceData ??= new List<TabSpaceUndoData>()).Add(tsud);
+                    tabSpaceData = tsud;
 
                 isFirstItem = false;
             }
 
+            //the oldest item of a group is undone last, its settings are the ones from before the group
             if (tabSpaceData != null)
-            {
-                for (int i = tabSpaceData.Count - 1; i >= 0; i--)
-                    ApplyTabSpaceData(tabSpaceData[i], undo: true);
-            }
+                ApplyTabSpaceData(tabSpaceData, undo: true);
 
             return (finalCursor, finalSelection);
         }
@@ -509,7 +513,7 @@ namespace TextControlBoxNS.Core.Text
 
             CursorPosition finalCursor = null;
             TextSelection finalSelection = null;
-            List<TabSpaceUndoData> tabSpaceData = null;
+            TabSpaceUndoData tabSpaceData = null;
 
             bool isFirstItem = true;
             bool handleNextItem = true;
@@ -565,17 +569,14 @@ namespace TextControlBoxNS.Core.Text
                     finalSelection = item.SelectionAfter;
 
                 if (item.AdditionalData is TabSpaceUndoData tsud)
-                    (tabSpaceData ??= new List<TabSpaceUndoData>()).Add(tsud);
+                    tabSpaceData = tsud;
 
                 handleNextItem = item.HandleNextItemToo;
                 isFirstItem = false;
             }
 
             if (tabSpaceData != null)
-            {
-                for (int i = tabSpaceData.Count - 1; i >= 0; i--)
-                    ApplyTabSpaceData(tabSpaceData[i], undo: false);
-            }
+                ApplyTabSpaceData(tabSpaceData, undo: false);
 
             return (finalCursor, finalSelection);
         }

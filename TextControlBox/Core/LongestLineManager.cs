@@ -44,19 +44,58 @@ internal class LongestLineManager
     {
         var span = totalLines.Span;
         int longestIndex = 0;
-        int oldLenght = 0;
+        double oldWidth = 0;
 
         for (int i = 0; i < span.Length; i++)
         {
-            var lenght = span[i].Length;
-            if (lenght > oldLenght)
+            //a line is at most MaxColumnsPerChar times wider than its length, most lines are ruled out by that
+            if (span[i].Length * MaxColumnsPerChar <= oldWidth)
+                continue;
+
+            double width = GetWidthInColumns(span[i]);
+            if (width > oldWidth)
             {
                 longestIndex = i;
-                oldLenght = lenght;
+                oldWidth = width;
             }
         }
         return longestIndex;
     }
+    //the tab stop is 3 times the font size, that is about 5.5 characters in a monospace font
+    private const double TabColumns = 5.5;
+    private const double MaxColumnsPerChar = TabColumns;
+
+    /// <summary>Approximate width of a line in characters, tabs and east asian characters are wider than one.</summary>
+    internal static double GetWidthInColumns(string line)
+    {
+        if (!line.AsSpan().ContainsAnyExceptInRange(' ', '~'))
+            return line.Length;
+
+        double width = 0;
+        foreach (char c in line)
+        {
+            if (c == '\t')
+                width = (Math.Floor(width / TabColumns + 0.001) + 1) * TabColumns;
+            else if (c is >= '\u1100' and <= '\u115F' or >= '\u2E80' and <= '\uA4CF' or >= '\uAC00' and <= '\uD7A3' or >= '\uF900' and <= '\uFAFF' or >= '\uFF00' and <= '\uFF60')
+                width += 1.82;
+            else
+                width++;
+        }
+        return width;
+    }
+
+    /// <summary>Has to be called when one line changed, measures it when it is the widest one now.</summary>
+    public void CheckChangedLine(int index)
+    {
+        if (index < 0 || index >= textManager.LinesCount || longestIndex >= textManager.LinesCount)
+        {
+            needsRecalculation = true;
+            return;
+        }
+        if (index == longestIndex || GetWidthInColumns(textManager.GetLineText(index)) > GetWidthInColumns(textManager.GetLineText(longestIndex)))
+            longestIndex = index;
+    }
+
     public int GetLongestLineLength(string text)
     {
         int maxLength = 0;

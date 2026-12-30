@@ -279,7 +279,7 @@ namespace TextControlBoxNS.Languages
                 new SyntaxHighlights(@"//(?<=^(?:@""(?:""""|[^""\r\n])*""|""(?:\\.|[^""\\\r\n])*""|'(?:\\.|[^'\\\r\n])*'|[^""'\r\n])*//).*", "#888888", "#646464"), //only when the comment marker is not inside a string
             
                 //Multi-line Comments
-                new SyntaxHighlights("/\\*(?:[^*]|\\*[^/])*\\*/", "#888888", "#646464"),
+                new SyntaxHighlights("/\\*[^*]*\\*+(?:[^/*][^*]*\\*+)*/", "#888888", "#646464"),
             };
         }
     }
@@ -317,7 +317,7 @@ namespace TextControlBoxNS.Languages
             {
                 new SyntaxHighlights("^((?i)rep|^(?i)repe|^(?i)repne|^(?i)repnz|^(?i)repz)($|\\s)", "#5e00c7", "#983cff", true), // prefixes
                 new SyntaxHighlights(@"(?i)\b(aaa|aad|aam|aas|adc|add|and|call|cbw|clc|cld|cli|cmc|cmp|cmpsb|cmpsw|cwd|daa|das|dec|div|esc|hlt|idiv|imul|in|inc|int|into|iret|ja|jae|jb|jbe|jc|je|jg|jge|jl|jle|jna|jnae|jnb|jnbe|jnc|jne|jng|jnge|jnl|jnle|jno|jnp|jns|jnz|jo|jp|jpe|jpo|js|jz|jcxz|jmp|lahf|lds|lea|les|lock|lodsb|lodsw|loop|mov|movsb|movsw|mul|neg|nop|not|or|out|pop|popf|push|pushf|rcl|rcr|ret|retn|retf|rol|ror|sahf|sal|sar|sbb|scasb|scasw|shl|shr|stc|std|sti|stosb|stosw|sub|test|wait|xchg|xlat|xor)($|\s)", "#8400ff", "#8400ff", true), // instructions
-                new SyntaxHighlights(@"(?i)(?<=^|\\s|\\[|\\]|\\*|\\+|-)(rax|eax|ax|ah|al|rbx|ebx|bx|bh|bl|rcx|ecx|cx|ch|cl|rdx|edx|dx|dh|dl|rdi|edi|di|dil|rsi|esi|si|sil|cs|ds|ss|es|fs|rbp|ebp|bp|bpl|rip|eip|ip|rsp|esp|sp|spl)\b", "#c4aa00", "#c4aa00"), // registers
+                new SyntaxHighlights(@"(?i)(?<=^|[\s\[\]*+,(-])(rax|eax|ax|ah|al|rbx|ebx|bx|bh|bl|rcx|ecx|cx|ch|cl|rdx|edx|dx|dh|dl|rdi|edi|di|dil|rsi|esi|si|sil|cs|ds|ss|es|fs|rbp|ebp|bp|bpl|rip|eip|ip|rsp|esp|sp|spl)\b", "#c4aa00", "#c4aa00"), // registers
                 new SyntaxHighlights("0b|0[xX][0-9a-fA-F]+|[0-9]+|0[bB][0-1]+", "#558900", "#74bd00"), // values
                 new SyntaxHighlights("^\\s*(?i)int", "#005eb0", "#1994ff", true), // int
                 new SyntaxHighlights("(\\[|\\]|\\*|\\+|-])", "#0075c3", "#0099ff"), // brackets
@@ -727,7 +727,7 @@ namespace TextControlBoxNS.Languages
             };
             this.Highlights = new SyntaxHighlights[]
             {
-                new SyntaxHighlights("[a-zA-Z-]+.*;", "#ff5500", "#00ffff"),//properties
+                new SyntaxHighlights("(?<=^[^a-zA-Z\\n-]*)[a-zA-Z-].*;", "#ff5500", "#00ffff"),//properties
                 new SyntaxHighlights("\\b([a-zA-Z_-][a-zA-Z0-9_-]*)(?=\\()", "#bb00bb", "#00ff99"),//functions
                 //only starts at a line start or behind "}" and never rescans the same text, so long lines stay linear
                 new SyntaxHighlights("(?:^|(?<=\\}))(?>[^{}\\r\\n]*)\\s*{", "#227700", "#44ff00"),//classname

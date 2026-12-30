@@ -16,7 +16,10 @@ internal class ScrollManager
     public double _HorizontalScrollSensitivity = 1;
     public double _VerticalScrollSensitivity = 1;
     public int DefaultVerticalScrollSensitivity = 4;
-    public float OldHorizontalScrollValue = 0;
+    // The caret position that was scrolled into view last. Not compared by pixels: in a sliced long line the pixel position
+    // is only estimated and changes while scrolling, which pulled the view back to the caret.
+    private (int line, int character, float fontSize)? _revealedCaret = null;
+    private (int, int, float) CurrentCaret => (cursorManager.LineNumber, cursorManager.CharacterPosition, zoomManager.ZoomedFontSize);
 
     // The single pixel-based scroll-position seam (see IScrollOffsetSource). Phase 1 backs it with the
     // two ScrollBar primitives; VerticalScroll / HorizontalScroll below keep their legacy scrollbar-unit /
@@ -108,17 +111,38 @@ internal class ScrollManager
     {
         CancelSmoothScroll();
         zoomManager.ZoomAnchorLine = null;
-        OffsetSource.VerticalOffset = (line - textRenderer.NumberOfRenderedLines / 2) * textRenderer.SingleLineHeight;
-        
+        if (textManager.LinesCount > 0)
+        {
+            line = Math.Clamp(line, 0, textManager.LinesCount - 1);
+            textRenderer.EnsureExactWrapRowsAround(coreTextbox.canvasText, line);
+            //a wrapped line can be higher than the viewport, so aim for the row of the cursor when it is in this line
+            int row = line == cursorManager.LineNumber
+                ? textRenderer.GetVisualRowOfPosition(coreTextbox.canvasText, line, cursorManager.CharacterPosition)
+                : textRenderer.GetLineVisualStartRow(line);
+            ExtendVerticalScrollRange();
+            OffsetSource.VerticalOffset = (row - textRenderer.FullyVisibleRows / 2) * (double)textRenderer.SingleLineHeight;
+        }
+
         if(update)
             canvasHelper.UpdateAll();
+    }
+
+    /// <summary>Places the line at the top of the viewport, without a redraw.</summary>
+    internal void ScrollLineToTop(int line)
+    {
+        CancelSmoothScroll();
+        zoomManager.ZoomAnchorLine = null;
+        textRenderer.EnsureTextFormat();
+        textRenderer.EnsureWrapMetrics(coreTextbox.canvasText);
+        ExtendVerticalScrollRange();
+        OffsetSource.VerticalOffset = textRenderer.GetLineVisualStartRow(line) * (double)textRenderer.SingleLineHeight;
     }
 
     public void ScrollTopIntoView(bool update = true)
     {
         CancelSmoothScroll();
         zoomManager.ZoomAnchorLine = null;
-        OffsetSource.VerticalOffset = (cursorManager.LineNumber - 1) * textRenderer.SingleLineHeight;
+        OffsetSource.VerticalOffset = (GetCursorVisualRow() - 1) * (double)textRenderer.SingleLineHeight;
         if(update)
             canvasHelper.UpdateAll();
     }
@@ -126,44 +150,60 @@ internal class ScrollManager
     {
         CancelSmoothScroll();
         zoomManager.ZoomAnchorLine = null;
-        OffsetSource.VerticalOffset = (cursorManager.LineNumber - textRenderer.NumberOfRenderedLines + 1) * textRenderer.SingleLineHeight;
+        int cursorRow = GetCursorVisualRow();
+        ExtendVerticalScrollRange();
+        OffsetSource.VerticalOffset = (cursorRow + 1) * (double)textRenderer.SingleLineHeight - textRenderer.VisibleTextHeight;
         if(update)
             canvasHelper.UpdateAll();
     }
 
-    public void ScrollPageUp()
+    public void ScrollPageUp() => ScrollPage(-1);
+
+    public void ScrollPageDown() => ScrollPage(1);
+
+    private void ScrollPage(int direction)
     {
         CancelSmoothScroll();
         zoomManager.ZoomAnchorLine = null;
+        if (textManager.LinesCount == 0)
+            return;
+
+        if (textRenderer.IsWordWrapEnabled)
+        {
+            int rows = direction * textRenderer.FullyVisibleRows;
+            textRenderer.MoveCursorByVisualRows(coreTextbox.canvasText, cursorManager.currentCursorPosition, rows);
+            OffsetSource.VerticalOffset += rows * (double)textRenderer.SingleLineHeight;
+            canvasHelper.UpdateAll();
+            return;
+        }
+
         if (!cursorManager.PreferredCharacterPosition.HasValue)
             cursorManager.PreferredCharacterPosition = cursorManager.CharacterPosition;
 
-        int linesToScroll = Math.Max(1, textRenderer.NumberOfRenderedLines);
-        cursorManager.LineNumber -= linesToScroll;
-        if (cursorManager.LineNumber < 0)
-            cursorManager.LineNumber = 0;
+        //the rendered lines contain buffer lines below the viewport, a page must not skip lines that were never visible
+        int linesToScroll = direction * Math.Max(1, Math.Min(textRenderer.NumberOfRenderedLines, textRenderer.FullyVisibleRows));
+        cursorManager.LineNumber = Math.Clamp(cursorManager.LineNumber + linesToScroll, 0, textManager.LinesCount - 1);
 
         SetCursorCharacterToPreferred();
-        OffsetSource.VerticalOffset -= linesToScroll * textRenderer.SingleLineHeight;
+        OffsetSource.VerticalOffset += linesToScroll * (double)textRenderer.SingleLineHeight;
         canvasHelper.UpdateAll();
     }
 
-
-    public void ScrollPageDown()
+    private int GetCursorVisualRow()
     {
-        CancelSmoothScroll();
-        zoomManager.ZoomAnchorLine = null;
-        if (!cursorManager.PreferredCharacterPosition.HasValue)
-            cursorManager.PreferredCharacterPosition = cursorManager.CharacterPosition;
+        if (textManager.LinesCount == 0)
+            return 0;
+        int line = Math.Clamp(cursorManager.LineNumber, 0, textManager.LinesCount - 1);
+        return textRenderer.GetVisualRowOfPosition(coreTextbox.canvasText, line, cursorManager.CharacterPosition);
+    }
 
-        int linesToScroll = Math.Max(1, textRenderer.NumberOfRenderedLines);
-        cursorManager.LineNumber += linesToScroll;
-        if (cursorManager.LineNumber > textManager.LinesCount - 1)
-            cursorManager.LineNumber = textManager.LinesCount - 1;
-
-        SetCursorCharacterToPreferred();
-        OffsetSource.VerticalOffset += linesToScroll * textRenderer.SingleLineHeight;
-        canvasHelper.UpdateAll();
+    //The scrollbar range is updated while drawing. Text added since the last frame would otherwise not be reachable,
+    //because the scrollbar clamps the new offset to its old range.
+    private void ExtendVerticalScrollRange()
+    {
+        double maximum = textRenderer.GetVerticalScrollMaximum();
+        if (verticalScrollBar.Maximum < maximum)
+            verticalScrollBar.Maximum = maximum;
     }
 
     //like MoveUp / MoveDown: the column must not end up between the two halves of a surrogate pair (emoji)
@@ -178,117 +218,45 @@ internal class ScrollManager
     {
         CancelSmoothScroll();
         zoomManager.ZoomAnchorLine = null;
-        if (textRenderer.IsWordWrapEnabled)
+        //calculated from the scroll offset and not from the last drawn frame, the offset can have changed since then
+        double oldOffset = OffsetSource.VerticalOffset;
+        double lineHeight = textRenderer.SingleLineHeight;
+        if (lineHeight > 0)
         {
-            UpdateScrollToShowCursorWrapped(update);
-            return;
+            textRenderer.EnsureExactVisibleWrapRows(coreTextbox.canvasText);
+            double top = GetCursorVisualRow() * lineHeight;
+            double visibleHeight = textRenderer.VisibleTextHeight;
+            ExtendVerticalScrollRange();
+
+            if (top + lineHeight > OffsetSource.VerticalOffset + visibleHeight + 0.5)
+                OffsetSource.VerticalOffset = top + lineHeight - visibleHeight;
+            else if (top < OffsetSource.VerticalOffset - 0.5)
+                OffsetSource.VerticalOffset = top;
         }
 
-        if (textRenderer.NumberOfStartLine + textRenderer.NumberOfRenderedLines - 1 <= cursorManager.LineNumber)
+        if (textRenderer.IsWordWrapEnabled)
         {
-            OffsetSource.VerticalOffset =
-                (cursorManager.LineNumber - textRenderer.NumberOfRenderedLines + 2) *
-                textRenderer.SingleLineHeight;
-        }
-        else if (textRenderer.NumberOfStartLine > cursorManager.LineNumber ||
-                 (textRenderer.NumberOfStartLine == cursorManager.LineNumber && textRenderer.VerticalSubLineOffset > 0))
-        {
-            OffsetSource.VerticalOffset =
-                cursorManager.LineNumber *
-                textRenderer.SingleLineHeight;
+            //the caret position is read from this layout, also before the next frame is drawn
+            textRenderer.UpdateCurrentLineTextLayout(coreTextbox.canvasText);
+            if (!update)
+                return;
+
+            if (OffsetSource.VerticalOffset != oldOffset)
+            {
+                canvasHelper.UpdateAll();
+                return;
+            }
+
+            //not scrolled: the text stays as it is, only the caret and the selection have to be drawn
+            if (coreTextbox.selectionManager.HasSelection || coreTextbox.selectionRenderer.renderedSelectionLength > 0 || !coreTextbox.selectionManager.OldTextSelection.StartPosition.IsNull)
+                canvasHelper.UpdateSelection();
+            canvasHelper.UpdateCursor();
+            return;
         }
 
         if (coreTextbox.canvasText != null && coreTextbox.longestLineManager != null)
         {
             EnsureHorizontalScrollBounds(coreTextbox.canvasText, coreTextbox.longestLineManager, false);
-        }
-
-        if (update)
-            canvasHelper.UpdateAll();
-    }
-
-    private void UpdateScrollToShowCursorWrapped(bool update)
-    {
-        float singleLine = textRenderer.SingleLineHeight;
-        if (singleLine <= 0)
-        {
-            if (update) canvasHelper.UpdateAll();
-            return;
-        }
-
-        float canvasHeight = (float)(coreTextbox.canvasText?.ActualHeight ?? 0);
-        if (canvasHeight <= 10 && coreTextbox != null && coreTextbox.ActualHeight > 10)
-            canvasHeight = (float)coreTextbox.ActualHeight;
-        if (canvasHeight <= 10 && coreTextbox?.scrollGrid != null && coreTextbox.scrollGrid.ActualHeight > 10)
-            canvasHeight = (float)coreTextbox.scrollGrid.ActualHeight;
-        if (canvasHeight <= 10)
-            canvasHeight = 600f;
-
-        int lineIndex = Math.Clamp(cursorManager.LineNumber, 0, Math.Max(0, textManager.LinesCount - 1));
-
-        // If the current line layout is available and contains the cursor, check screen visibility directly
-        textRenderer.UpdateCurrentLineTextLayout(coreTextbox.canvasText);
-        if (textRenderer.CurrentLineTextLayout != null)
-        {
-            int renderedPos = textRenderer.GetRenderedCharacterIndexForDocumentCharacter(lineIndex, cursorManager.CharacterPosition);
-            if (renderedPos >= 0)
-            {
-                float baseRowY = textRenderer.CurrentLineTextLayout.GetCaretPosition(0, false).Y;
-                var vector = textRenderer.GetWrappedCaretPosition(textRenderer.CurrentLineTextLayout, renderedPos, false);
-                int visualRow = (int)Math.Round((vector.Y - baseRowY) / Math.Max(1, singleLine));
-                float caretY = textRenderer.GetCurrentLineLayoutTopY(lineIndex) + visualRow * singleLine + textRenderer.TopInset;
-
-                // If the caret is already visible within the viewport bounds, don't scroll at all!
-                if (caretY >= 0 && caretY + singleLine <= canvasHeight)
-                {
-                    if (update)
-                    {
-                        if (coreTextbox.selectionManager.HasSelection || coreTextbox.selectionRenderer.renderedSelectionLength > 0 || !coreTextbox.selectionManager.OldTextSelection.StartPosition.IsNull)
-                            canvasHelper.UpdateSelection();
-                        canvasHelper.UpdateCursor();
-                    }
-                    return;
-                }
-
-                if (caretY + singleLine > canvasHeight)
-                {
-                    // Caret is below viewport bottom: scroll down just enough to reveal it
-                    OffsetSource.VerticalOffset += (caretY + singleLine - canvasHeight);
-                    if (update) canvasHelper.UpdateAll();
-                    return;
-                }
-                else if (caretY < 0)
-                {
-                    // Caret is above viewport top: scroll up just enough to reveal it
-                    OffsetSource.VerticalOffset += caretY;
-                    if (update) canvasHelper.UpdateAll();
-                    return;
-                }
-            }
-        }
-
-        // Fallback: cursor is outside the currently rendered slice/layout, compute target offset from estimated visual row
-        int lineVisualStart = textRenderer.GetLineVisualStartRow(lineIndex);
-        int withinLineRow = 0;
-        if (textRenderer.ShouldVirtualizeWrappedLine(lineIndex))
-        {
-            int charsPerRow = textRenderer.EstimateWrappedCharsPerRow(coreTextbox.canvasText);
-            withinLineRow = charsPerRow > 0 ? cursorManager.CharacterPosition / charsPerRow : 0;
-        }
-        int cursorVisualRow = lineVisualStart + withinLineRow;
-
-        int startVR = (int)Math.Floor(OffsetSource.VerticalOffset / Math.Max(1, singleLine));
-        int visibleRows = Math.Max(1, (int)(canvasHeight / singleLine));
-
-        if (cursorVisualRow >= startVR + visibleRows)
-        {
-            // Scroll down: place cursor visual row at the bottom of the viewport
-            OffsetSource.VerticalOffset = (cursorVisualRow - visibleRows + 1) * singleLine;
-        }
-        else if (cursorVisualRow < startVR)
-        {
-            // Scroll up: place cursor visual row at the top of the viewport
-            OffsetSource.VerticalOffset = cursorVisualRow * singleLine;
         }
 
         if (update)
@@ -304,11 +272,11 @@ internal class ScrollManager
             ? (float)canvasText.ActualWidth
             : (coreTextbox != null && coreTextbox.ActualWidth > 10 ? (float)coreTextbox.ActualWidth : 800f);
 
+        if (_revealedCaret == CurrentCaret)
+            return false;
+
         textRenderer.UpdateCurrentLineTextLayout(canvasText);
         float curPosInLine = GetCurrentCursorPixelPositionInLine();
-
-        if (curPosInLine == OldHorizontalScrollValue)
-            return false;
 
         double visibleStart = OffsetSource.HorizontalOffset;
         double visibleEnd = visibleStart + viewportWidth;
@@ -325,7 +293,7 @@ internal class ScrollManager
             OffsetSource.HorizontalOffset = Math.Min(curPosInLine - viewportWidth + 5, horizontalScrollBar.Maximum + 5);
         }
 
-        OldHorizontalScrollValue = curPosInLine;
+        _revealedCaret = CurrentCaret;
 
         if (update)
             canvasHelper.UpdateAll();
@@ -338,7 +306,7 @@ internal class ScrollManager
     /// <see cref="ScrollIntoViewHorizontal"/> — which reveals the column at the nearest edge (so a match far
     /// to the right lands pinned against the right edge) — this places the column in the middle of the
     /// visible width, which is what "jump to a search match" wants. It records the resolved column in
-    /// <see cref="OldHorizontalScrollValue"/> so the per-draw <see cref="EnsureHorizontalScrollBounds"/> →
+    /// <see cref="_revealedCaret"/> so the per-draw <see cref="EnsureHorizontalScrollBounds"/> →
     /// <see cref="ScrollIntoViewHorizontal"/> pass sees the column as already handled and keeps the centered
     /// offset instead of re-revealing it at the edge.
     /// </summary>
@@ -348,7 +316,7 @@ internal class ScrollManager
         {
             if (OffsetSource.HorizontalOffset != 0)
                 OffsetSource.HorizontalOffset = 0;
-            OldHorizontalScrollValue = 0;
+            _revealedCaret = null;
             return false;
         }
 
@@ -366,7 +334,7 @@ internal class ScrollManager
         if (changed)
             OffsetSource.HorizontalOffset = target;
 
-        OldHorizontalScrollValue = curPosInLine;
+        _revealedCaret = CurrentCaret;
 
         if (update)
             canvasHelper.UpdateAll();
@@ -428,6 +396,7 @@ internal class ScrollManager
             horizontalScrollBar.ViewportSize = viewportWidth;
             horizontalScrollBar.Maximum = 0;
             horizontalScrollBar.Value = 0;
+            _revealedCaret = null;
             return;
         }
 
@@ -458,6 +427,8 @@ internal class ScrollManager
     private DispatcherTimer _smoothScrollTimer;
     private double _targetVerticalOffset;
     private double _targetHorizontalOffset;
+    private double _lastVerticalOffset;
+    private double _lastHorizontalOffset;
     private bool _isSmoothScrollingVertical = false;
     private bool _isSmoothScrollingHorizontal = false;
 
@@ -475,7 +446,7 @@ internal class ScrollManager
         }
     }
 
-    private void OnSmoothScrollTimerTick(object sender, object args)
+    internal void OnSmoothScrollTimerTick(object sender, object args)
     {
         bool stillScrolling = false;
 
@@ -483,7 +454,12 @@ internal class ScrollManager
         {
             double currentV = OffsetSource.VerticalOffset;
             double diffV = _targetVerticalOffset - currentV;
-            if (Math.Abs(diffV) <= 1.0)
+            //something else scrolled in the meantime (a key, the API), do not pull the view back
+            if (Math.Abs(currentV - _lastVerticalOffset) > 0.01)
+            {
+                _isSmoothScrollingVertical = false;
+            }
+            else if (Math.Abs(diffV) <= 1.0)
             {
                 OffsetSource.VerticalOffset = _targetVerticalOffset;
                 _isSmoothScrollingVertical = false;
@@ -495,7 +471,12 @@ internal class ScrollManager
                     stepV = Math.Sign(diffV) * 1.0;
 
                 OffsetSource.VerticalOffset = currentV + stepV;
-                stillScrolling = true;
+                _lastVerticalOffset = OffsetSource.VerticalOffset;
+                //the end of the document can be reached before the target, when the text got shorter
+                if (_lastVerticalOffset == currentV)
+                    _isSmoothScrollingVertical = false;
+                else
+                    stillScrolling = true;
             }
         }
 
@@ -503,7 +484,11 @@ internal class ScrollManager
         {
             double currentH = OffsetSource.HorizontalOffset;
             double diffH = _targetHorizontalOffset - currentH;
-            if (Math.Abs(diffH) <= 1.0)
+            if (Math.Abs(currentH - _lastHorizontalOffset) > 0.01)
+            {
+                _isSmoothScrollingHorizontal = false;
+            }
+            else if (Math.Abs(diffH) <= 1.0)
             {
                 OffsetSource.HorizontalOffset = _targetHorizontalOffset;
                 _isSmoothScrollingHorizontal = false;
@@ -515,7 +500,11 @@ internal class ScrollManager
                     stepH = Math.Sign(diffH) * 1.0;
 
                 OffsetSource.HorizontalOffset = currentH + stepH;
-                stillScrolling = true;
+                _lastHorizontalOffset = OffsetSource.HorizontalOffset;
+                if (_lastHorizontalOffset == currentH)
+                    _isSmoothScrollingHorizontal = false;
+                else
+                    stillScrolling = true;
             }
         }
 
@@ -555,6 +544,7 @@ internal class ScrollManager
         if (!_isSmoothScrollingVertical)
         {
             _targetVerticalOffset = OffsetSource.VerticalOffset;
+            _lastVerticalOffset = _targetVerticalOffset;
             _isSmoothScrollingVertical = true;
         }
 
@@ -580,6 +570,7 @@ internal class ScrollManager
         if (!_isSmoothScrollingHorizontal)
         {
             _targetHorizontalOffset = OffsetSource.HorizontalOffset;
+            _lastHorizontalOffset = _targetHorizontalOffset;
             _isSmoothScrollingHorizontal = true;
         }
 

@@ -55,7 +55,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
     public readonly MoveLineManager moveLineManager;
     private readonly WhitespaceCharactersRenderer invisibleCharactersRenderer;
     private readonly WhitespaceCharactersManager whitespaceCharactersManager;
-    private readonly LinkHighlightManager linkHighlightManager;
+    internal readonly LinkHighlightManager linkHighlightManager;
     private readonly LinkRenderer linkRenderer;
     internal bool _isTouchScrolling = false;
 
@@ -148,11 +148,14 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         textLayoutManager.Init(textManager, zoomManager);
         autoIndentionManager.Init(textManager, tabSpaceManager);
         replaceManager.Init(canvasUpdateManager, undoRedo, textManager, searchManager, cursorManager, textActionManager, selectionRenderer, selectionManager, eventsManager, longestLineManager);
-        initializationManager.Init(eventsManager);
+        initializationManager.Init(eventsManager, DispatcherQueue);
         moveLineManager.Init(selectionManager, cursorManager, textManager, undoRedo);
         invisibleCharactersRenderer.Init(designHelper, scrollManager, zoomManager, textLayoutManager, whitespaceCharactersManager);
         linkHighlightManager.Init(textRenderer, this, eventsManager);
         linkRenderer.Init(textRenderer, linkHighlightManager);
+
+        //a document always has at least one line, the public API can be used before the control is loaded
+        textManager.AddLine();
 
         inputHandler.CompositionStarted += InputHandler_CompositionStarted;
         inputHandler.CompositionChanged += InputHandler_CompositionChanged;
@@ -180,6 +183,8 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         PointerEventHandler Pointer(Action<CoreTextControlBox, object, PointerRoutedEventArgs> handler)
             => (sender, args) => { if (weakOwner.TryGetTarget(out var owner)) handler(owner, sender, args); };
 
+        //also raised when the graphics device was lost and replaced, brushes only work on the device that created them
+        Canvas_Text.CreateResources += (sender, args) => { if (weakOwner.TryGetTarget(out var owner)) owner.Canvas_Text_CreateResources(args); };
         Canvas_Text.Draw += Draw(static (owner, sender, args) => owner.Canvas_Text_Draw(sender, args));
         Canvas_Cursor.Draw += Draw(static (owner, sender, args) => owner.Canvas_Cursor_Draw(sender, args));
         Canvas_Selection.Draw += Draw(static (owner, sender, args) => owner.Canvas_Selection_Draw(sender, args));
@@ -218,6 +223,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         caretBlinkManager?.Stop();
         pointerActionsManager?.CleanUp();
         inputHandler?.StopClearTimer();
+        scrollManager?.CancelSmoothScroll();
     }
 
     private void CoreTextControlBox_ActualThemeChanged(FrameworkElement sender, object args)
@@ -227,6 +233,8 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
             designHelper.RequestedTheme = ElementTheme.Default;
         }
     }
+
+    private bool _positionSetByHost = false;
 
     public void InitialiseOnStart()
     {
@@ -238,9 +246,12 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         if (textManager.LinesCount == 0)
             textManager.AddLine();
 
-        cursorManager.SetCursorPosition(0, 0);
-
-        selectionManager.ClearSelection();
+        //keep a position or selection that the host set before the control was loaded
+        if (!_positionSetByHost)
+        {
+            cursorManager.SetCursorPosition(0, 0);
+            selectionManager.ClearSelection();
+        }
 
         zoomManager.UpdateZoom();
         focusManager.SetFocus();
@@ -255,6 +266,17 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         if (inputHandler.IsComposing)
             return;
 
+        AddTypedText(false);
+    }
+
+    internal void FlushTypedText(bool modifierJustPressed)
+    {
+        if (!inputHandler.IsCommitPending)
+            AddTypedText(modifierJustPressed);
+    }
+
+    private void AddTypedText(bool ignoreModifiers)
+    {
         //only the part typed since the last call, the box is not cleared after every character (see InputHandlerControl)
         string newText = inputHandler.TakeNewText();
         if (newText.Length == 0 || IsReadOnly || newText.Equals("\t", StringComparison.OrdinalIgnoreCase))
@@ -263,7 +285,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         //Prevent key-entering if control key is pressed
         var ctrl = Utils.IsKeyPressed(VirtualKey.Control);
         var menu = Utils.IsKeyPressed(VirtualKey.Menu);
-        if (ctrl && !menu || menu && !ctrl)
+        if (!ignoreModifiers && (ctrl && !menu || menu && !ctrl))
             return;
 
         textActionManager.AddCharacter(newText);
@@ -276,14 +298,16 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         if (inputHandler.IsComposing || (int)e.Key == 229)
             return;
 
+        //the text of the previous key can still wait for its event, but it belongs in front of what this key does.
+        //With Ctrl it would even be dropped: "a" and then quickly Ctrl + S saved the text without the "a".
+        FlushTypedText(e.Key is VirtualKey.Control or VirtualKey.Menu && !e.KeyStatus.WasKeyDown);
+
         if (e.Key == VirtualKey.Tab)
         {
             undoRedo.EndBatch();
-            if (IsReadOnly)
-            {
-                e.Handled = true;
+            //Not handled: a read only textbox has no use for tab, so it moves the focus. Ctrl + Tab belongs to the host.
+            if (IsReadOnly || Utils.IsKeyPressed(VirtualKey.Control))
                 return;
-            }
 
             HandleTabKey(Utils.IsKeyPressed(VirtualKey.Shift));
 
@@ -387,22 +411,17 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         {
             if (!IsReadOnly && (key == VirtualKey.Down || key == VirtualKey.Up))
             {
-                moveLineManager.Move(key == VirtualKey.Down ? LineMoveDirection.Down : LineMoveDirection.Up);
+                bool moved = moveLineManager.Move(key == VirtualKey.Down ? LineMoveDirection.Down : LineMoveDirection.Up);
                 //the two lines swapped their content and with it their wrapped row counts
                 textRenderer.MarkLineWrapDirty(cursorManager.LineNumber - 1);
                 textRenderer.MarkLineWrapDirty(cursorManager.LineNumber);
                 textRenderer.MarkLineWrapDirty(cursorManager.LineNumber + 1);
 
-                if (textRenderer.OutOfRenderedArea(cursorManager.LineNumber))
-                {
-                    if (key == VirtualKey.Down)
-                        ScrollOneLineDown(false);
-                    else if (key == VirtualKey.Up)
-                        ScrollOneLineUp(false);
-                }
-
                 selectionManager.ClearSelection();
+                scrollManager.UpdateScrollToShowCursor(false);
                 canvasUpdateManager.UpdateAll();
+                if (moved)
+                    eventsManager.CallTextChanged();
                 return true;
             }
         }
@@ -1001,8 +1020,10 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
             if (textManager.LinesCount == 0)
                 textManager.AddLine();
 
-            //the text can be changed partly without a matching undo item, older items would then replace wrong lines
-            undoRedo.ClearAll();
+            //the text can be changed partly without a matching undo item, older items would then replace wrong lines.
+            //An exception from an event handler of the host happens after the edit was recorded, the history is still valid.
+            if (!eventsManager.IsHostException(ex))
+                undoRedo.ClearAll();
 
             selectionManager.IsSelecting = false;
             selectionManager.ClampToDocument();
@@ -1081,6 +1102,30 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
     // index momentarily disagree and CanvasTextLayout.GetCharacterRegions throws E_INVALIDARG).
     // Guarding each draw handler turns the worst case into a single skipped frame (the canvas
     // redraws on the next invalidation) instead of a crash.
+    private void Canvas_Text_CreateResources(Microsoft.Graphics.Canvas.UI.CanvasCreateResourcesEventArgs args)
+    {
+        if (args.Reason == Microsoft.Graphics.Canvas.UI.CanvasCreateResourcesReason.FirstTime)
+            return;
+
+        designHelper.ColorResourcesCreated = false;
+        textRenderer.NeedsUpdateTextLayout = true;
+        canvasUpdateManager.UpdateAll();
+    }
+
+    //The canvas only replaces a lost device when it notices the error, but the draw handlers catch it
+    private static void CheckDeviceLost(CanvasControl canvas, Exception ex)
+    {
+        try
+        {
+            if (canvas.Device != null && canvas.Device.IsDeviceLost(ex.HResult))
+                canvas.Device.RaiseDeviceLost();
+        }
+        catch (Exception deviceException)
+        {
+            System.Diagnostics.Debug.WriteLine($"TextControlBox: device lost check failed: {deviceException}");
+        }
+    }
+
     private void Canvas_Text_Draw(CanvasControl sender, CanvasDrawEventArgs args)
     {
         try
@@ -1090,6 +1135,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"TextControlBox: Canvas_Text_Draw failed: {ex}");
+            CheckDeviceLost(sender, ex);
         }
         initializationManager.CanvasDrawed(0);
     }
@@ -1102,6 +1148,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"TextControlBox: Canvas_Selection_Draw failed: {ex}");
+            CheckDeviceLost(sender, ex);
         }
         initializationManager.CanvasDrawed(1);
     }
@@ -1114,6 +1161,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"TextControlBox: Canvas_Cursor_Draw failed: {ex}");
+            CheckDeviceLost(sender, ex);
         }
         initializationManager.CanvasDrawed(2);
     }
@@ -1132,6 +1180,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"TextControlBox: Canvas_LineNumber_Draw failed: {ex}");
+            CheckDeviceLost(sender, ex);
         }
     }
 
@@ -1300,6 +1349,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
 
     public void LoadText(string text, bool autodetectTabsSpaces = true)
     {
+        _positionSetByHost = false;
         textActionManager.Safe_LoadText(text, autodetectTabsSpaces);
     }
 
@@ -1310,6 +1360,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
 
     public void LoadLines(IEnumerable<string> lines, bool autodetectTabsSpaces = true, LineEnding lineEnding = LineEnding.CRLF)
     {
+        _positionSetByHost = false;
         textActionManager.Safe_LoadLines(lines, autodetectTabsSpaces, lineEnding);
     }
 
@@ -1341,6 +1392,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
             selectionManager.SetSelection(result.StartPosition, result.EndPosition);
             if (!result.EndPosition.IsNull)
                 CursorPosition.SetChangeValues(result.EndPosition);
+            _positionSetByHost = true;
         }
 
         canvasUpdateManager.UpdateSelection();
@@ -1351,6 +1403,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
     {
         selectionManager.SetSelection(startLine, startChar, endLine, endChar);
         CursorPosition.SetChangeValues(endLine, endChar);
+        _positionSetByHost = true;
 
         canvasUpdateManager.UpdateSelection();
         canvasUpdateManager.UpdateCursor();
@@ -1366,14 +1419,8 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         if (IsReadOnly)
             return;
 
-        if (selectionManager.HasSelection)
-        {
-            textActionManager.DeleteSelection();
-        }
-        else
-        {
-            textActionManager.DeleteText();
-        }
+        //handles the selection too and raises TextChanged in both cases
+        textActionManager.DeleteText();
         canvasUpdateManager.UpdateAll();
     }
 
@@ -1488,7 +1535,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
                 throw new ArgumentException(
                     "The text contains multiline characters, which are not allowed.");
 
-            textActionManager.AddCharacter(stringManager.CleanUpString(text1) + SelectedText + stringManager.CleanUpString(text2));
+            textActionManager.AddCharacter(stringManager.CleanUpString(text1) + SelectedText + stringManager.CleanUpString(text2), ignoreIsReadOnly: true, autoPair: false);
             return true;
         }
         return false;
@@ -1692,13 +1739,23 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
                 throw new IndexOutOfRangeException("Invalid character position provided for SetCursorPosition");
         }
 
-        cursorManager.currentCursorPosition.LineNumber = lineNumber;
-        cursorManager.currentCursorPosition.CharacterPosition = characterPos;
+        //typing at the new position must not replace text that was selected before
+        if (selectionManager.HasSelection)
+        {
+            selectionManager.ClearSelection();
+            canvasUpdateManager.UpdateSelection();
+        }
+        undoRedo.EndBatch();
+        cursorManager.SetCursorPosition(lineNumber, characterPos);
+        _positionSetByHost = true;
 
         if (scrollIntoView)
         {
             this.DispatcherQueue.TryEnqueue(() =>
             {
+                //the control can be disposed or the text replaced until this runs
+                if (_isUnloaded || lineNumber >= textManager.LinesCount)
+                    return;
                 scrollManager.ScrollLineIntoView(lineNumber);
                 scrollManager.ScrollIntoViewHorizontal(canvasText);
             });
@@ -1743,17 +1800,28 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
     }
     public bool IsGroupingActions => undoRedo.IsGroupingActions;
 
-    public bool EnableSyntaxHighlighting { get; set; } = true;
+    private bool _enableSyntaxHighlighting = true;
+    public bool EnableSyntaxHighlighting
+    {
+        get => _enableSyntaxHighlighting;
+        set
+        {
+            if (_enableSyntaxHighlighting == value)
+                return;
+            _enableSyntaxHighlighting = value;
+            textRenderer.NeedsUpdateTextLayout = true;
+            canvasUpdateManager.UpdateText();
+        }
+    }
 
     public SyntaxHighlightLanguage SyntaxHighlighting
     {
         get => textManager._SyntaxHighlighting;
         set
         {
+            //first, an invalid pattern throws and must not leave a broken language behind
+            value?.CompileAllRegex();
             textManager._SyntaxHighlighting = value;
-
-            if (textManager._SyntaxHighlighting != null)
-                textManager._SyntaxHighlighting.CompileAllRegex();
 
             textRenderer.NeedsUpdateTextLayout = true;
             canvasUpdateManager.UpdateText();
@@ -1785,7 +1853,28 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         set { cursorManager.LineNumber = value.LineNumber; cursorManager.CharacterPosition = value.CharacterPosition; canvasUpdateManager.UpdateCursor(); }
     }
 
-    public new FontFamily FontFamily { get => textManager._FontFamily; set { textManager._FontFamily = value; textRenderer.NeedsTextFormatUpdate = true; canvasUpdateManager.UpdateAll(); } }
+    public new FontFamily FontFamily { get => textManager._FontFamily; set { textManager._FontFamily = value; ApplyFontChange(); } }
+
+    //Everything measured with the old font is outdated: text layout, wrapped rows, longest line and line numbers
+    private void ApplyFontChange()
+    {
+        int topLine = textRenderer.NumberOfStartLine;
+        bool isScrolled = scrollManager.OffsetSource.VerticalOffset > 0 && topLine < textManager.LinesCount;
+
+        textRenderer.NeedsTextFormatUpdate = true;
+        textRenderer.NeedsUpdateTextLayout = true;
+        textRenderer.OldRenderedText = null;
+        textRenderer.InvalidateWrapMetrics();
+        longestLineManager.needsRecalculation = true;
+        zoomManager.ZoomNeedsRecalculateLongestLine = true;
+        lineNumberRenderer.NeedsUpdateLineNumbers();
+        lineNumberRenderer.CreateLineNumberTextFormat();
+
+        if (isScrolled)
+            scrollManager.ScrollLineToTop(topLine);
+
+        canvasUpdateManager.UpdateAll();
+    }
 
     /// <summary>When true, long lines wrap at the control width instead of scrolling horizontally. Toggling
     /// rebuilds the text format (with the new wrapping mode) and the wrap metrics, and resets horizontal
@@ -1830,7 +1919,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
         }
     }
 
-    public new int FontSize { get => textManager._FontSize; set { textManager._FontSize = value; zoomManager.UpdateZoom(); } }
+    public new int FontSize { get => textManager._FontSize; set { textManager._FontSize = value; zoomManager.UpdateZoom(); ApplyFontChange(); } }
 
     public float RenderedFontSize => zoomManager.ZoomedFontSize;
 
@@ -1860,6 +1949,9 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
             if (designHelper._Design.TextColor.Equals(value))
                 return;
 
+            //the design object of the host can be used by several textboxes, change only this one
+            if (designHelper.Design != null)
+                designHelper._Design = new TextControlBoxDesign(designHelper._Design);
             designHelper._Design.TextColor = value;
             designHelper.ColorResourcesCreated = false;
             textRenderer.NeedsUpdateTextLayout = true;
@@ -1967,7 +2059,7 @@ internal sealed partial class CoreTextControlBox : UserControl, IDisposable
     public new bool IsLoaded => initializationManager.initDone;
     public bool ShowWhitespaceCharacters { get => whitespaceCharactersManager.ShowWhitespaceCharacters; set { whitespaceCharactersManager.ShowWhitespaceCharacters = value; canvasUpdateManager.UpdateText(); } }
     public Thickness SelectionScrollStartBorderDistance { get; set; } = new Thickness(35, 35, 35, 35);
-    public bool HighlightLinks { get => linkHighlightManager.HighlightLinks; set { linkHighlightManager.HighlightLinks = value; canvasUpdateManager.UpdateAll(); } }
+    public bool HighlightLinks { get => linkHighlightManager.HighlightLinks; set { linkHighlightManager.HighlightLinks = value; textRenderer.NeedsUpdateTextLayout = true; canvasUpdateManager.UpdateAll(); } }
     public bool HighlightLineWhenNotFocused { get => lineHighlighterManager._HighlightLineWhenNotFocused; set { lineHighlighterManager._HighlightLineWhenNotFocused = value; canvasUpdateManager.UpdateText(); } }
     public bool CanUndo => undoRedo.CanUndo;
     public bool CanRedo => undoRedo.CanRedo;

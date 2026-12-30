@@ -15,7 +15,7 @@ namespace TextControlBoxNS.Core.Renderer
             CanvasTextLayout drawnTextLayout,
             string renderedText,
             int[] possibleLines,
-            string searchRegex,
+            Regex searchRegex,
             float scrollOffsetX,
             float offsetTop,
             Color searchHighlightColor)
@@ -26,16 +26,15 @@ namespace TextControlBoxNS.Core.Renderer
             //draw the characters only to the drawingSession, which gets passed as a 
             //CanvasCommandList instance for efficient batched rendering 
 
-            MatchCollection matches = Regex.Matches(renderedText, searchRegex);
+            MatchCollection matches = searchRegex.Matches(renderedText);
             for (int j = 0; j < matches.Count; j++)
             {
                 var match = matches[j];
 
                 var layoutRegion = drawnTextLayout.GetCharacterRegions(match.Index, match.Length);
-                if (layoutRegion.Length > 0)
-                {
-                    drawingSession.FillRectangle(Utils.CreateRect(layoutRegion[0].LayoutBounds, scrollOffsetX, offsetTop), searchHighlightColor);
-                }
+                //a match in a wrapped line can continue on the next row, every row is its own region
+                foreach (var region in layoutRegion)
+                    drawingSession.FillRectangle(Utils.CreateRect(region.LayoutBounds, scrollOffsetX, offsetTop), searchHighlightColor);
             }
             return;
         }

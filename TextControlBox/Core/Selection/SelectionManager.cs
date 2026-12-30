@@ -269,20 +269,18 @@ internal class SelectionManager
 
         string curLine = textManager.GetLineText(cursorManager.LineNumber);
         string[] lines = text.Split(textManager.NewLineCharacter);
+        //at the end of a wrapped row the cursor is stored as the trailing edge of the character before it
+        int curPos = cursorManager.GetCurPosInLine();
 
         //handle single line
         if (lines.Length == 1 && text != string.Empty)
         {
-            textManager.SetLineText(cursorManager.LineNumber, curLine.AddText(text, cursorManager.CharacterPosition));
-            cursorManager.CharacterPosition += text.Length;
+            textManager.SetLineText(cursorManager.LineNumber, curLine.AddText(text, curPos));
+            cursorManager.CharacterPosition = curPos + text.Length;
             return;
         }
 
         //handle multi line:
-        int curPos = cursorManager.CharacterPosition;
-        if (curPos > curLine.Length)
-            curPos = curLine.Length < 0 ? 0 : curLine.Length;
-
         string textInFrontOfCursor = curLine.Substring(0, curPos);
         string textBehindCursor = curLine.SafeRemove(0, curPos);
 
@@ -294,6 +292,16 @@ internal class SelectionManager
         int cursorChar = text.GetLastLine(textManager.NewLineCharacter).Length;
         cursorManager.SetCursorPosition(cursorLine, cursorChar);
     }
+    /// <summary>True for a single line that is selected including its line break (triple click, line number).</summary>
+    public bool WholeLineWithBreakSelected()
+    {
+        if (!HasSelection)
+            return false;
+        var selection = OrderTextSelectionSeparated();
+        return selection.startLine == selection.endLine && selection.startLine >= 0 && selection.startLine < textManager.LinesCount &&
+            selection.startChar == 0 && selection.endChar > textManager.GetLineLength(selection.startLine);
+    }
+
     public void Remove()
     {
         var selection = OrderTextSelectionSeparated();

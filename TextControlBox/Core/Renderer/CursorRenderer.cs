@@ -88,7 +88,7 @@ internal class CursorRenderer
             characterPos = currentLineLength;
 
         int renderedCharacterPos = textRenderer.GetRenderedCharacterIndexForDocumentCharacter(cursorManager.LineNumber, characterPos);
-        if (textRenderer.IsWordWrapEnabled && textRenderer.IsVirtualizedWrappedLine && renderedCharacterPos < 0)
+        if (textRenderer.IsWordWrapEnabled && renderedCharacterPos < 0)
             return;
 
         bool isTrailing = cursorManager.currentCursorPosition.IsTrailing;
